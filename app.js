@@ -23,8 +23,10 @@
       items: (window.STARTER_LIST || []).map((s, i) => newItem(s, 's' + i)),
       services: [],        // provider ids Míša & Jon pay for
       providerList: [],    // NZ providers from TMDB
-      providerTs: 0
+      providerTs: 0,
+      seeded: (window.STARTER_LIST || []).map(s => (s.q || '').toLowerCase() + '|' + (s.year || ''))
     };
+    (window.STARTER_LIST || []).forEach((s, ix) => { if (s.status) data.items[ix].status = s.status; });
     save(LS.data, data);
   }
   let lib = load(LS.lib, { items: [], ts: 0, svc: '' });
@@ -38,6 +40,25 @@
       tmdb: null, prov: null, match: 'pending', candidates: [], over: {}
     };
   }
+  // Add any titles from starter-list.js this browser hasn't seen yet (never re-adds removed ones).
+  {
+    const sk = s => (s.q || '').toLowerCase() + '|' + (s.year || '');
+    if (!data.seeded) data.seeded = (window.STARTER_LIST || []).slice(0, 54).map(sk); // the first batch
+    const seen = new Set(data.seeded);
+    const fresh = (window.STARTER_LIST || []).filter(s => !seen.has(sk(s)));
+    if (fresh.length) {
+      const now = Date.now();
+      fresh.forEach((s, ix) => {
+        const it = newItem(s, 'b' + now + '-' + ix);
+        if (s.status) it.status = s.status;
+        it.added = now - ix; // keeps your list's order when sorted by "Recently added"
+        data.items.push(it);
+        data.seeded.push(sk(s));
+      });
+      save(LS.data, data);
+    }
+  }
+
   // Titles saved before "date added" existed: keep the list's current order (top = newest).
   if (data.items.some(i => !i.added)) {
     const n = data.items.length;
@@ -389,7 +410,8 @@
       <div class="list">
         ${items.map(it => {
           const w = whereOf(it);
-          return `<button class="item" data-act="openItem" data-id="${it.id}">
+          const done = it.status === 'watched';
+          return `<div class="rowwrap"><button class="item" data-act="openItem" data-id="${it.id}">
             ${thumb(it.tmdb)}
             <div class="body">
               <div class="t">${esc(titleOf(it))}${it.czech ? ' <span class="small">CZ</span>' : ''}</div>
@@ -399,7 +421,11 @@
               ${it.match === 'notfound' ? '<span class="badge warn">Not found – tap to fix</span>' : ''}
               ${it.note ? `<div class="why">${esc(it.note)}</div>` : ''}
             </div>
-          </button>`;
+          </button>
+          <button class="tick ${done ? 'on' : ''}" data-act="quickWatched" data-id="${it.id}" aria-label="${done ? 'Move back to To watch' : 'Mark as watched'}">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+            <span>${done ? 'Undo' : 'Seen'}</span>
+          </button></div>`;
         }).join('') || '<div class="empty">Nothing here yet.</div>'}
       </div>`;
   }
@@ -546,6 +572,12 @@
         case 'openLib': { const x = findLib(id); if (x) sheetLib(x); else { const it = data.items.find(i => keyOf(i.tmdb) === id); if (it) sheetItem(it); } break; }
         case 'addLib': { b.disabled = true; const [type, tid] = id.split(':'); await addFromTmdb(type, +tid); if (sheetFor) closeSheet(); else render(); break; }
         case 'noop': break;
+        case 'quickWatched': {
+          const it = findItem(id);
+          it.status = it.status === 'watched' ? 'towatch' : 'watched';
+          if (it.status === 'watched') it.watchedOn = Date.now();
+          persist(); render(); break;
+        }
         case 'close': closeSheet(); break;
         case 'settings': sheetSettings(); break;
         case 'addSearch': sheetSearch(null); break;

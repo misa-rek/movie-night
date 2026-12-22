@@ -101,3 +101,9 @@ textarea { min-height: 90px; }
 /* sort dropdown */
 .sortbox { display: flex; align-items: center; gap: 8px; }
 .sortbox select { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); padding: 0 12px; font-size: 16px; font-weight: 600; }
+
+/* quick "seen it" tick on watchlist rows */
+.rowwrap { display: flex; gap: 8px; align-items: stretch; }
+.rowwrap .item { flex: 1; }
+.tick { width: 58px; flex-shrink: 0; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 600; }
+.tick.on { background: var(--gold); border-color: var(--gold); color: var(--bg); }
