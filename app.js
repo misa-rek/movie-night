@@ -70,9 +70,9 @@
   // ---------- what's on screen ----------
   const ui = {
     tab: ['decide', 'library', 'watch'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'decide',
-    kind: 'any', weight: 'any', mood: 'any', off: [], notStreaming: true,
+    kind: 'any', weight: 'any', mood: 'any', off: [], notStreaming: false,
     libF: 'all', libKind: 'any', status: 'towatch', busy: '', error: '',
-    lang: 'any', showSeen: false, limit: 25, dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
+    lang: 'any', showSeen: false, moreOpen: false, wq: '', limit: 25, dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
   };
 
   // ---------- TMDB ----------
@@ -112,6 +112,7 @@
         genreNames: (d.genres || []).map(g => g.name),
         overview: d.overview || '',
         lang: d.original_language || '',
+        rating: d.vote_count >= 20 ? Math.round(d.vote_average * 10) / 10 : null,
         date: d.release_date || d.first_air_date || ''
       },
       prov: { stream, rent: !!((nz.rent || []).length || (nz.buy || []).length), link: nz.link || null, ts: Date.now() }
@@ -151,7 +152,7 @@
     syncing = true;
     try {
       await loadProviders();
-      const todo = data.items.filter(it => it.match === 'pending' || (it.tmdb && (!it.prov || Date.now() - it.prov.ts > WEEK || it.tmdb.lang === undefined)));
+      const todo = data.items.filter(it => it.match === 'pending' || (it.tmdb && (!it.prov || Date.now() - it.prov.ts > WEEK || it.tmdb.lang === undefined || it.tmdb.rating === undefined)));
       let done = 0;
       const work = async it => {
         try {
@@ -270,6 +271,7 @@
     : `<div class="poster-ph">${esc(title)}</div>`;
   const titleOf = it => (it.tmdb && it.tmdb.title) || it.label || it.q;
   const lengthOf = t => !t ? '' : t.type === 'movie' ? mins(t.runtime) : [t.seasons ? t.seasons + (t.seasons > 1 ? ' seasons' : ' season') : '', t.epRuntime ? mins(t.epRuntime) + ' eps' : ''].filter(Boolean).join(' · ');
+  const ratingOf = t => t && t.rating ? '★ ' + t.rating.toFixed(1) : '';
   const kindOf = t => !t ? '' : t.type === 'tv' ? 'TV show' : 'Movie';
 
   // ---------- language ----------
@@ -324,7 +326,7 @@
       }
       const where = p.src === 'list' ? whereOf(p.it) : { cls: 'w-stream', text: 'On ' + p.x.svc.map(provName).join(', ') };
       return { ...p, sc: Math.max(5, Math.min(100, sc)), why: why.join(' · '), where, w, m };
-    }).sort((a, b) => b.sc - a.sc || (b.it.added || 0) - (a.it.added || 0))
+    }).sort((a, b) => b.sc - a.sc || ((b.t.rating || 0) - (a.t.rating || 0)) || (b.it.added || 0) - (a.it.added || 0))
       .sort(ui.dSort === 'match' ? () => 0 : sorter(ui.dSort, r => r.src === 'list'
         ? { title: titleOf(r.it), added: r.it.added, date: r.it.tmdb.date }
         : { title: r.x.title, added: 0, date: r.x.date }));
@@ -359,7 +361,7 @@
             <div class="body">
               <div class="t">${esc(r.src === 'list' ? titleOf(r.it) : r.x.title)}</div>
               <div class="where ${r.where.cls}"><span class="dot"></span>${esc(r.where.text)}</div>
-              <div class="meta">${[kindOf(r.t), r.src === 'list' ? lengthOf(r.t) : r.t.year, r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
+              <div class="meta">${[kindOf(r.t), r.src === 'list' ? lengthOf(r.t) : r.t.year, ratingOf(r.t), r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
               ${r.why ? `<div class="why">${esc(r.why)}</div>` : ''}
             </div>
             <div class="score"><b>${r.sc}%</b><span class="small">match</span></div>
@@ -399,14 +401,22 @@
   function viewWatch() {
     const counts = { towatch: 0, watching: 0, watched: 0 };
     data.items.forEach(i => counts[i.status]++);
-    const items = data.items.filter(i => i.status === ui.status)
-      .sort(sorter(ui.wSort, i => ({ title: titleOf(i), added: i.added, date: i.tmdb && i.tmdb.date })));
+    const backupOld = data.items.length && (!data.lastBackup || Date.now() - data.lastBackup > 14 * DAY);
     return `
       <button class="btn dashed wide" data-act="addSearch">+ Add a film or show</button>
       <div style="margin:12px 0 8px">${segBtns('status', [['towatch', `To watch (${counts.towatch})`], ['watching', `Watching (${counts.watching})`], ['watched', `Watched (${counts.watched})`]])}</div>
       <div style="margin-bottom:10px">${sortSelect('wSort')}</div>
-      <div class="list">
-        ${items.map(it => {
+      <input type="search" id="wlSearch" placeholder="Search your list" value="${esc(ui.wq)}" autocomplete="off" aria-label="Search your list" style="margin-bottom:10px">
+      <div class="list" id="wlList">${watchListHtml()}</div>
+      ${backupOld ? `<div class="banner" style="margin-top:16px">Your list is only saved on this device. Copy a backup now and then, and paste it somewhere safe like your Notes.<br><button class="btn fill" data-act="copyBackup">Copy backup</button> <span class="small" id="backupMsg"></span></div>` : ''}`;
+  }
+
+  const fold = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  function watchListHtml() {
+    const q = fold(ui.wq.trim());
+    const items = data.items.filter(i => q ? [titleOf(i), i.q, i.label, i.note].some(x => fold(x).includes(q)) : i.status === ui.status)
+      .sort(sorter(ui.wSort, i => ({ title: titleOf(i), added: i.added, date: i.tmdb && i.tmdb.date })));
+    return items.map(it => {
           const w = whereOf(it);
           const done = it.status === 'watched';
           return `<div class="rowwrap"><button class="item" data-act="openItem" data-id="${it.id}">
@@ -414,7 +424,7 @@
             <div class="body">
               <div class="t">${esc(titleOf(it))}${it.czech ? ' <span class="small">CZ</span>' : ''}</div>
               <div class="where ${w.cls}"><span class="dot"></span>${esc(w.text)}</div>
-              <div class="meta">${[kindOf(it.tmdb), it.tmdb && it.tmdb.year, lengthOf(it.tmdb)].filter(Boolean).map(esc).join(' · ')}</div>
+              <div class="meta">${[kindOf(it.tmdb), it.tmdb && it.tmdb.year, lengthOf(it.tmdb), ratingOf(it.tmdb)].filter(Boolean).map(esc).join(' · ')}</div>
               ${it.ep ? `<span class="badge">Up to S${+it.ep.s} E${+it.ep.e}</span>` : ''}
               ${it.match === 'notfound' ? '<span class="badge warn">Not found – tap to fix</span>' : ''}
               ${it.note ? `<div class="why">${esc(it.note)}</div>` : ''}
@@ -424,8 +434,7 @@
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
             <span>${done ? 'Undo' : 'Seen'}</span>
           </button></div>`;
-        }).join('') || '<div class="empty">Nothing here yet.</div>'}
-      </div>`;
+        }).join('') || `<div class="empty">${q ? 'No titles match that search.' : 'Nothing here yet.'}</div>`;
   }
 
   // ---------- sheets (pop-ups from the bottom) ----------
@@ -434,17 +443,24 @@
   function closeSheet() { $('sheetWrap').hidden = true; $('sheet').innerHTML = ''; sheetFor = null; render(); }
   const closeBtn = `<button class="icon-btn close" data-act="close" aria-label="Close">✕</button>`;
 
+  const THUMB_UP = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 10v11H3V10h4zm0 0l4-8a3 3 0 0 1 3 3v4h5.5a2 2 0 0 1 2 2.3l-1.3 8A2 2 0 0 1 18.2 21H7"/></svg>';
+  const THUMB_DOWN = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="transform:rotate(180deg)"><path d="M7 10v11H3V10h4zm0 0l4-8a3 3 0 0 1 3 3v4h5.5a2 2 0 0 1 2 2.3l-1.3 8A2 2 0 0 1 18.2 21H7"/></svg>';
+
   function sheetItem(it) {
     sheetFor = { kind: 'item', id: it.id };
     const t = it.tmdb, w = whereOf(it);
     const opt = (k, v, l, cur) => `<button data-act="itemSet" data-k="${k}" data-v="${v}" class="${cur === v ? 'on' : ''}">${l}</button>`;
-    const vote = who => `<div class="seg">${opt('vote-' + who, '1', 'Keen', String(it.votes[who]))}${opt('vote-' + who, '0', 'Not keen', String(it.votes[who]))}${opt('vote-' + who, 'null', 'Not sure', String(it.votes[who]))}</div>`;
+    // Tap a thumb to vote; tap the same thumb again to clear it.
+    const vote = (who, name) => `<div class="voter"><span>${name}</span>
+      <button class="thumb ${it.votes[who] === 1 ? 'up' : ''}" data-act="vote" data-who="${who}" data-v="1" aria-label="${name}: keen">${THUMB_UP}</button>
+      <button class="thumb ${it.votes[who] === 0 ? 'down' : ''}" data-act="vote" data-who="${who}" data-v="0" aria-label="${name}: not keen">${THUMB_DOWN}</button></div>`;
+    const autoW = t ? (weightOf(t.genres) === 'heavy' ? 'Heavy' : 'Light') : '?';
     openSheet(`
       <div class="sheet-head">
         ${bigPoster(t, titleOf(it))}
         <div style="flex:1">
           <div class="t" style="font-size:22px">${esc(titleOf(it))}</div>
-          <div class="meta">${[kindOf(t), t && t.year, lengthOf(t)].filter(Boolean).map(esc).join(' · ')}</div>
+          <div class="meta">${[kindOf(t), t && t.year, lengthOf(t), ratingOf(t)].filter(Boolean).map(esc).join(' · ')}</div>
           <div class="where ${w.cls}"><span class="dot"></span>${esc(w.text)}</div>
           ${t && t.genreNames ? `<div class="meta">${esc(t.genreNames.join(', '))}</div>` : ''}
           ${it.prov && it.prov.link ? `<div class="meta"><a href="${esc(it.prov.link)}" target="_blank" rel="noopener">All NZ options</a></div>` : ''}
@@ -452,21 +468,23 @@
         ${closeBtn}
       </div>
       ${t && t.overview ? `<p class="overview">${esc(t.overview)}</p>` : ''}
+      ${it.note ? `<p class="why" style="font-size:14px">${esc(it.note)}</p>` : ''}
       <div class="stack">
-        <div><div class="label">Status</div><div class="seg">${opt('status', 'towatch', 'To watch', it.status)}${opt('status', 'watching', 'Watching', it.status)}${opt('status', 'watched', 'Watched', it.status)}</div></div>
-        ${t && t.type === 'tv' ? `<div><div class="label">Where we're up to</div>
-          <div class="ep"><label class="small" for="epS">Season</label><input type="number" id="epS" min="1" value="${it.ep ? +it.ep.s : ''}">
-          <label class="small" for="epE">Episode</label><input type="number" id="epE" min="1" value="${it.ep ? +it.ep.e : ''}">
-          <button class="btn" data-act="saveEp">Save</button></div></div>` : ''}
-        <div><div class="label">Míša</div>${vote('misa')}</div>
-        <div><div class="label">Jon</div>${vote('jon')}</div>
-        <div><div class="label">Light or heavy? (auto guesses from the genre)</div><div class="seg">${opt('weight', '', 'Auto: ' + (t ? (weightOf(t.genres) === 'heavy' ? 'Heavy' : 'Light') : '?'), it.over.weight || '')}${opt('weight', 'light', 'Light', it.over.weight || '')}${opt('weight', 'heavy', 'Heavy', it.over.weight || '')}</div></div>
+        <div class="seg">${opt('status', 'towatch', 'To watch', it.status)}${opt('status', 'watching', 'Watching', it.status)}${opt('status', 'watched', 'Watched', it.status)}</div>
+        ${t && t.type === 'tv' ? `<div class="ep"><span class="small">Up to</span>
+          <label class="small" for="epS">S</label><input type="number" id="epS" min="1" value="${it.ep ? +it.ep.s : ''}">
+          <label class="small" for="epE">E</label><input type="number" id="epE" min="1" value="${it.ep ? +it.ep.e : ''}">
+          <button class="btn" data-act="saveEp">Save</button></div>` : ''}
+        <div class="votes">${vote('misa', 'Míša')}${vote('jon', 'Jon')}</div>
+        <button class="more-link" data-act="toggleMore" aria-expanded="${ui.moreOpen}">${ui.moreOpen ? 'Less ▴' : 'More: weight, mood, note ▾'}</button>
+        ${ui.moreOpen ? `
+        <div><div class="label">Light or heavy?</div><div class="seg">${opt('weight', '', 'Auto (' + autoW + ')', it.over.weight || '')}${opt('weight', 'light', 'Light', it.over.weight || '')}${opt('weight', 'heavy', 'Heavy', it.over.weight || '')}</div></div>
         <div><div class="label">Mood</div><div class="seg">${opt('mood', '', 'Auto', it.over.mood || '')}${opt('mood', 'laugh', 'Laugh', it.over.mood || '')}${opt('mood', 'cry', 'Cry', it.over.mood || '')}${opt('mood', 'thrill', 'Thrill', it.over.mood || '')}</div></div>
         <div><label class="label" for="note">Note</label><textarea id="note" placeholder="e.g. Mum recommended">${esc(it.note)}</textarea>
-          <button class="btn" style="margin-top:6px" data-act="saveNote">Save note</button></div>
+          <button class="btn" style="margin-top:6px" data-act="saveNote">Save note</button></div>` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn" data-act="fixMatch">Wrong match?</button>
-          <button class="btn quiet" data-act="remove">Remove from list</button>
+          <button class="btn quiet" data-act="fixMatch">Wrong match?</button>
+          <button class="btn quiet" data-act="remove">Remove</button>
         </div>
       </div>`);
   }
@@ -519,6 +537,8 @@
         <div><div class="label">Services we pay for</div>
           <div class="chips">${chips || '<span class="small">Save your key first, then the NZ services show here.</span>'}</div></div>
         <button class="btn quiet" data-act="recheck">Re-check streaming info now</button>
+        <div><div class="label">Use it like an app (iPhone)</div>
+          <div class="small">In Safari tap Share → <b>Add to Home Screen</b>. It opens full-screen and your list is safer there. The Home Screen app starts empty: copy a backup here first, then paste it into Restore in the app, and add your key again.</div></div>
         <div><div class="label">Backup</div>
           <div class="small" style="margin-bottom:6px">Your list lives in this browser. Copy the backup to keep it safe, or paste it on another device to move it.</div>
           <textarea id="backup" spellcheck="false"></textarea>
@@ -567,7 +587,9 @@
         case 'svc': { const n = +id; ui.off = ui.off.includes(n) ? ui.off.filter(x => x !== n) : [...ui.off, n]; render(); break; }
         case 'notStreaming': ui.notStreaming = !ui.notStreaming; ui.limit = 25; render(); break;
         case 'libF': ui.libF = b.dataset.v; render(); break;
-        case 'openItem': sheetItem(findItem(id)); break;
+        case 'openItem': ui.moreOpen = false; sheetItem(findItem(id)); break;
+        case 'toggleMore': ui.moreOpen = !ui.moreOpen; render(); break;
+        case 'vote': { const who = b.dataset.who, v = +b.dataset.v; cur.votes[who] = cur.votes[who] === v ? null : v; persist(); render(); break; }
         case 'openLib': { const x = findLib(id); if (x) sheetLib(x); else { const it = data.items.find(i => keyOf(i.tmdb) === id); if (it) sheetItem(it); } break; }
         case 'addLib': { b.disabled = true; const [type, tid] = id.split(':'); await addFromTmdb(type, +tid); if (sheetFor) closeSheet(); else render(); break; }
         case 'noop': break;
@@ -607,9 +629,16 @@
         case 'recheck': data.items.forEach(i => { if (i.prov) i.prov.ts = 0; }); persist(); closeSheet(); sync(); break;
         case 'makeBackup': $('backup').value = JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services }); break;
         case 'copyBackup': {
-          if (!$('backup').value) $('backup').value = JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services });
-          try { await navigator.clipboard.writeText($('backup').value); $('backupMsg').textContent = 'Copied.'; }
-          catch (err) { $('backup').select(); $('backupMsg').textContent = 'Select all and copy it yourself.'; }
+          const txt = ($('backup') && $('backup').value) || JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services });
+          if ($('backup')) $('backup').value = txt;
+          try {
+            await navigator.clipboard.writeText(txt);
+            data.lastBackup = Date.now(); persist();
+            $('backupMsg').textContent = 'Copied. Paste it into your Notes.';
+          } catch (err) {
+            if ($('backup')) $('backup').select();
+            $('backupMsg').textContent = 'Couldn\'t copy automatically. Use Settings → Backup.';
+          }
           break;
         }
         case 'restore': {
@@ -645,6 +674,10 @@
         $('results').innerHTML = resultsHtml((r.results || []).filter(x => x.media_type === 'movie' || x.media_type === 'tv').slice(0, 12).map(slim));
       } catch (err) { $('results').innerHTML = '<div class="empty">Search didn\'t work. Check your key in Settings.</div>'; }
     }
+  });
+
+  document.addEventListener('input', e => {
+    if (e.target.id === 'wlSearch') { ui.wq = e.target.value; $('wlList').innerHTML = watchListHtml(); }
   });
 
   document.addEventListener('change', e => {
