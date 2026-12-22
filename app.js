@@ -88,6 +88,25 @@
     return r.json();
   }
 
+  // Search that forgives small differences: "Friday Night Dinners" still finds "Friday Night Dinner".
+  async function searchTitles(q) {
+    const words = q.trim().split(/\s+/);
+    const tries = [q.trim()];
+    const singular = words.map(w => w.length > 3 && /s$/i.test(w) && !/ss$/i.test(w) ? w.slice(0, -1) : w).join(' ');
+    if (singular !== q.trim()) tries.push(singular);
+    if (/^the\s/i.test(q.trim())) tries.push(q.trim().replace(/^the\s+/i, ''));
+    if (words.length > 2) tries.push(words.slice(0, -1).join(' '));
+    const seen = new Set(), out = [];
+    for (const t of tries) {
+      const r = await tm('/search/multi', { query: t, include_adult: 'false', language: 'en-NZ' });
+      for (const x of r.results || []) {
+        if ((x.media_type === 'movie' || x.media_type === 'tv') && !seen.has(x.media_type + x.id)) { seen.add(x.media_type + x.id); out.push(x); }
+      }
+      if (out.length) break;
+    }
+    return out;
+  }
+
   const slim = r => ({
     type: r.media_type, id: r.id, title: r.title || r.name,
     year: yearOf(r.release_date || r.first_air_date), poster: r.poster_path
@@ -125,8 +144,7 @@
   }
 
   async function autoMatch(it) {
-    const res = await tm('/search/multi', { query: it.q, include_adult: 'false', language: 'en-NZ' });
-    const c = (res.results || []).filter(r => r.media_type === 'movie' || r.media_type === 'tv');
+    const c = await searchTitles(it.q);
     const q = it.q.toLowerCase();
     const score = r => {
       let s = 0;
@@ -516,10 +534,13 @@
       <div class="list" id="results" style="margin-top:12px">${it && it.candidates.length ? resultsHtml(it.candidates) : ''}</div>`);
     if (!it) setTimeout(() => $('q') && $('q').focus(), 50);
   }
-  const resultsHtml = rs => rs.map(r => `
-    <button class="item" data-act="pick" data-type="${r.type}" data-tid="${r.id}">
-      ${thumb(r)}<div class="body"><div class="t">${esc(r.title)}</div><div class="meta">${esc(kindOf(r))}${r.year ? ' · ' + r.year : ''}</div></div>
-    </button>`).join('') || '<div class="empty">No results.</div>';
+  const resultsHtml = rs => rs.map(r => {
+    const have = data.items.find(i => keyOf(i.tmdb) === r.type + ':' + r.id);
+    return `<button class="item" data-act="pick" data-type="${r.type}" data-tid="${r.id}">
+      ${thumb(r)}<div class="body"><div class="t">${esc(r.title)}</div><div class="meta">${esc(kindOf(r))}${r.year ? ' · ' + r.year : ''}</div>
+      ${have ? '<div class="why">Already on your list ✓</div>' : ''}</div>
+    </button>`;
+  }).join('') || '<div class="empty">No results.</div>';
 
   function sheetSettings() {
     sheetFor = { kind: 'settings' };
@@ -618,7 +639,11 @@
           const type = b.dataset.type, tid = +b.dataset.tid;
           b.disabled = true;
           if (sheetFor.id) { const it = findItem(sheetFor.id); await applyMatch(it, type, tid); it.match = 'confirmed'; persist(); sheetItem(it); render(); }
-          else { await addFromTmdb(type, tid); ui.tab = 'watch'; ui.status = 'towatch'; closeSheet(); }
+          else {
+            const have = data.items.find(i => keyOf(i.tmdb) === type + ':' + tid);
+            if (have) { ui.moreOpen = false; sheetItem(have); break; }
+            await addFromTmdb(type, tid); ui.tab = 'watch'; ui.status = 'towatch'; closeSheet();
+          }
           break;
         }
         case 'toggleService': {
@@ -670,8 +695,9 @@
       const q = $('q').value.trim(); if (!q || !apiKey) return;
       $('results').innerHTML = '<div class="empty">Searching…</div>';
       try {
-        const r = await tm('/search/multi', { query: q, include_adult: 'false', language: 'en-NZ' });
-        $('results').innerHTML = resultsHtml((r.results || []).filter(x => x.media_type === 'movie' || x.media_type === 'tv').slice(0, 12).map(slim));
+        const found = await searchTitles(q);
+        $('results').innerHTML = found.length ? resultsHtml(found.slice(0, 12).map(slim))
+          : '<div class="empty">Nothing found. Try fewer words, or check the spelling.</div>';
       } catch (err) { $('results').innerHTML = '<div class="empty">Search didn\'t work. Check your key in Settings.</div>'; }
     }
   });
