@@ -97,3 +97,7 @@ textarea { min-height: 90px; }
 .ep input { width: 80px; }
 
 .credit { font-size: 11px; color: #9a8880; text-align: center; margin-top: 32px; }
+
+/* sort dropdown */
+.sortbox { display: flex; align-items: center; gap: 8px; }
+.sortbox select { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); padding: 0 12px; font-size: 16px; font-weight: 600; }

@@ -28,14 +28,21 @@
     save(LS.data, data);
   }
   let lib = load(LS.lib, { items: [], ts: 0, svc: '' });
+  if (lib.items.length && lib.items[0].lang === undefined) lib.ts = 0;
 
   function newItem(s, id) {
     return {
       id: id || 'i' + Date.now() + Math.random().toString(36).slice(2, 6),
       q: s.q, year: s.year || null, hint: s.hint || '', label: s.label || '', czech: !!s.czech,
-      status: 'towatch', votes: { misa: null, jon: null }, note: '', ep: null,
+      status: 'towatch', votes: { misa: null, jon: null }, note: '', ep: null, added: Date.now(),
       tmdb: null, prov: null, match: 'pending', candidates: [], over: {}
     };
+  }
+  // Titles saved before "date added" existed: keep the list's current order (top = newest).
+  if (data.items.some(i => !i.added)) {
+    const n = data.items.length;
+    data.items.forEach((i, ix) => { if (!i.added) i.added = n - ix; });
+    save(LS.data, data);
   }
   const persist = () => save(LS.data, data);
 
@@ -43,7 +50,8 @@
   const ui = {
     tab: ['decide', 'library', 'watch'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'decide',
     kind: 'any', weight: 'any', mood: 'any', off: [], notStreaming: true,
-    libF: 'all', libKind: 'any', status: 'towatch', busy: '', error: ''
+    libF: 'all', libKind: 'any', status: 'towatch', busy: '', error: '',
+    lang: 'any', dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
   };
 
   // ---------- TMDB ----------
@@ -81,7 +89,9 @@
         seasons: d.number_of_seasons || null,
         genres: (d.genres || []).map(g => g.id),
         genreNames: (d.genres || []).map(g => g.name),
-        overview: d.overview || ''
+        overview: d.overview || '',
+        lang: d.original_language || '',
+        date: d.release_date || d.first_air_date || ''
       },
       prov: { stream, rent: !!((nz.rent || []).length || (nz.buy || []).length), link: nz.link || null, ts: Date.now() }
     };
@@ -120,7 +130,7 @@
     syncing = true;
     try {
       await loadProviders();
-      const todo = data.items.filter(it => it.match === 'pending' || (it.tmdb && (!it.prov || Date.now() - it.prov.ts > WEEK)));
+      const todo = data.items.filter(it => it.match === 'pending' || (it.tmdb && (!it.prov || Date.now() - it.prov.ts > WEEK || it.tmdb.lang === undefined)));
       let done = 0;
       const work = async it => {
         try {
@@ -185,7 +195,8 @@
             const k = type + ':' + x.id;
             if (!all.has(k)) all.set(k, {
               type, id: x.id, title: x.title || x.name, year: yearOf(x.release_date || x.first_air_date),
-              poster: x.poster_path, genres: x.genre_ids || [], overview: x.overview || '', svc: [], pop: x.popularity || 0
+              poster: x.poster_path, genres: x.genre_ids || [], overview: x.overview || '', svc: [], pop: x.popularity || 0,
+              lang: x.original_language || '', date: x.release_date || x.first_air_date || ''
             });
             const it = all.get(k);
             if (!it.svc.includes(pid)) it.svc.push(pid);
@@ -240,13 +251,38 @@
   const lengthOf = t => !t ? '' : t.type === 'movie' ? mins(t.runtime) : [t.seasons ? t.seasons + (t.seasons > 1 ? ' seasons' : ' season') : '', t.epRuntime ? mins(t.epRuntime) + ' eps' : ''].filter(Boolean).join(' · ');
   const kindOf = t => !t ? '' : t.type === 'tv' ? 'TV show' : 'Movie';
 
+  // ---------- language ----------
+  const isCzech = (t, it) => (t && t.lang === 'cs') || !!(it && it.czech);
+  const langOk = (t, it) => ui.lang === 'any' || (ui.lang === 'cs' ? isCzech(t, it) : (t && t.lang === 'en' && !isCzech(t, it)));
+
+  // ---------- sorting ----------
+  const SORTS = [
+    ['added-new', 'Recently added'], ['added-old', 'Oldest added'],
+    ['az', 'A to Z'], ['za', 'Z to A'],
+    ['rel-new', 'Newest release'], ['rel-old', 'Oldest release']
+  ];
+  // get(x) returns { title, added, date } for any row
+  function sorter(mode, get) {
+    const cmpStr = (a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' });
+    switch (mode) {
+      case 'added-new': return (a, b) => (get(b).added || 0) - (get(a).added || 0);
+      case 'added-old': return (a, b) => (get(a).added || Infinity) - (get(b).added || Infinity);
+      case 'az': return (a, b) => cmpStr(get(a).title, get(b).title);
+      case 'za': return (a, b) => cmpStr(get(b).title, get(a).title);
+      case 'rel-new': return (a, b) => (get(b).date || '').localeCompare(get(a).date || '');
+      case 'rel-old': return (a, b) => (get(a).date || '9999').localeCompare(get(b).date || '9999');
+    }
+  }
+  const sortSelect = (key, extra) => `<label class="sortbox"><span class="small">Sort</span>
+    <select data-sort="${key}">${[...(extra || []), ...SORTS].map(([v, l]) => `<option value="${v}" ${ui[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+
   // ---------- DECIDE ----------
   function decidePool() {
     const inList = new Set(data.items.map(i => keyOf(i.tmdb)));
     const active = data.services.filter(s => !ui.off.includes(s));
     const pool = [];
     for (const it of data.items) {
-      if (!it.tmdb || it.status === 'watched') continue;
+      if (!it.tmdb || it.status === 'watched' || !langOk(it.tmdb, it)) continue;
       const streamsMine = (it.prov ? it.prov.stream : []).some(s => active.includes(s.id));
       const streamsAny = data.services.length === 0 && it.prov && it.prov.stream.length;
       if (!streamsMine && !streamsAny && !ui.notStreaming) continue;
@@ -254,7 +290,7 @@
     }
     for (const x of lib.items) {
       if (inList.has(x.type + ':' + x.id)) continue;
-      if (!x.svc.some(s => active.includes(s))) continue;
+      if (!x.svc.some(s => active.includes(s)) || !langOk(x)) continue;
       pool.push({ src: 'lib', x, t: x, g: x.genres, over: null });
     }
     return pool.filter(p => ui.kind === 'any' || p.t.type === ui.kind).map(p => {
@@ -271,7 +307,10 @@
       }
       const where = p.src === 'list' ? whereOf(p.it) : { cls: 'w-stream', text: 'On ' + p.x.svc.map(provName).join(', ') };
       return { ...p, sc: Math.max(5, Math.min(100, sc)), why: why.join(' · '), where, w, m };
-    }).sort((a, b) => b.sc - a.sc || (a.src === 'list' ? -1 : 1)).slice(0, 25);
+    }).sort((a, b) => b.sc - a.sc || (a.src === 'list' ? -1 : 1)).slice(0, 25)
+      .sort(ui.dSort === 'match' ? () => 0 : sorter(ui.dSort, r => r.src === 'list'
+        ? { title: titleOf(r.it), added: r.it.added, date: r.it.tmdb.date }
+        : { title: r.x.title, added: 0, date: r.x.date }));
   }
 
   const segBtns = (key, opts) => `<div class="seg">${opts.map(([v, l]) =>
@@ -285,6 +324,7 @@
         <div><div class="label">Movie or TV show?</div>${segBtns('kind', [['movie', 'Movie'], ['tv', 'TV show'], ['any', 'Either']])}</div>
         <div><div class="label">Light or heavy?</div>${segBtns('weight', [['light', 'Light'], ['heavy', 'Heavy'], ['any', 'Either']])}</div>
         <div><div class="label">Mood</div>${segBtns('mood', [['laugh', 'Laugh'], ['cry', 'Cry'], ['thrill', 'Thrill'], ['any', 'Any']])}</div>
+        <div><div class="label">Language</div>${segBtns('lang', [['cs', 'Czech'], ['en', 'English'], ['any', 'Either']])}</div>
         <div><div class="label">Where can we watch it?</div>
           <div class="chips">${svcChips}
             <button class="chip dim ${ui.notStreaming ? 'on' : ''}" data-act="notStreaming">Not on our services</button>
@@ -293,9 +333,10 @@
         </div>
       </section>
       <div class="row-head"><h2>Best matches</h2><span class="small">${ranked.length} shown</span></div>
+      <div style="margin-bottom:10px">${sortSelect('dSort', [['match', 'Best match']])}</div>
       <div class="list">
         ${ranked.map((r, i) => `
-          <button class="item ${i === 0 ? 'top' : ''}" data-act="${r.src === 'list' ? 'openItem' : 'openLib'}" data-id="${r.src === 'list' ? r.it.id : r.x.type + ':' + r.x.id}">
+          <button class="item ${i === 0 && ui.dSort === 'match' ? 'top' : ''}" data-act="${r.src === 'list' ? 'openItem' : 'openLib'}" data-id="${r.src === 'list' ? r.it.id : r.x.type + ':' + r.x.id}">
             ${thumb(r.t)}
             <div class="body">
               <div class="t">${esc(r.src === 'list' ? titleOf(r.it) : r.x.title)}</div>
@@ -339,10 +380,12 @@
   function viewWatch() {
     const counts = { towatch: 0, watching: 0, watched: 0 };
     data.items.forEach(i => counts[i.status]++);
-    const items = data.items.filter(i => i.status === ui.status);
+    const items = data.items.filter(i => i.status === ui.status)
+      .sort(sorter(ui.wSort, i => ({ title: titleOf(i), added: i.added, date: i.tmdb && i.tmdb.date })));
     return `
       <button class="btn dashed wide" data-act="addSearch">+ Add a film or show</button>
-      <div style="margin:12px 0">${segBtns('status', [['towatch', `To watch (${counts.towatch})`], ['watching', `Watching (${counts.watching})`], ['watched', `Watched (${counts.watched})`]])}</div>
+      <div style="margin:12px 0 8px">${segBtns('status', [['towatch', `To watch (${counts.towatch})`], ['watching', `Watching (${counts.watching})`], ['watched', `Watched (${counts.watched})`]])}</div>
+      <div style="margin-bottom:10px">${sortSelect('wSort')}</div>
       <div class="list">
         ${items.map(it => {
           const w = whereOf(it);
@@ -571,6 +614,12 @@
         $('results').innerHTML = resultsHtml((r.results || []).filter(x => x.media_type === 'movie' || x.media_type === 'tv').slice(0, 12).map(slim));
       } catch (err) { $('results').innerHTML = '<div class="empty">Search didn\'t work. Check your key in Settings.</div>'; }
     }
+  });
+
+  document.addEventListener('change', e => {
+    const k = e.target.dataset && e.target.dataset.sort;
+    if (!k) return;
+    ui[k] = e.target.value; save('mn.' + k, ui[k]); render();
   });
 
   $('tabs').addEventListener('click', e => {
