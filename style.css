@@ -117,9 +117,9 @@ input[type=search] { width: 100%; min-height: 44px; border-radius: 10px; border:
 .votes { display: flex; gap: 10px; flex-wrap: wrap; }
 .voter { flex: 1; display: flex; align-items: center; gap: 6px; background: var(--card); border-radius: 12px; padding: 4px 6px 4px 12px; min-width: 150px; }
 .voter span { flex: 1; font-weight: 600; font-size: 14px; }
-.thumb { width: 44px; height: 44px; border-radius: 10px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; }
-.thumb.up { background: var(--green); color: var(--bg); }
-.thumb.down { background: var(--red); color: var(--bg); }
+.vote-btn { width: 44px; height: 44px; border-radius: 10px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; }
+.vote-btn.up { background: var(--green); color: var(--bg); }
+.vote-btn.down { background: var(--red); color: var(--bg); }
 .more-link { background: none; border: 0; color: var(--gold); font-weight: 600; text-align: left; padding: 8px 0; min-height: 44px; }
 
 /* Home Screen app: keep clear of the iPhone notch */
@@ -134,3 +134,8 @@ input[type=search] { width: 100%; min-height: 44px; border-radius: 10px; border:
 .star-mark { color: var(--gold); }
 .seg button { white-space: nowrap; padding: 4px 2px; }
 .seg .n { display: block; font-size: 12px; opacity: .8; }
+
+/* "Removed … Undo" message */
+.toast { position: fixed; left: 18px; right: 18px; bottom: calc(70px + env(safe-area-inset-bottom)); max-width: 584px; margin: 0 auto; z-index: 20; display: flex; align-items: center; gap: 12px; background: var(--card2); border: 1px solid var(--gold); border-radius: 14px; padding: 10px 10px 10px 16px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+.toast span { flex: 1; overflow-wrap: anywhere; }
+.toast .btn { flex-shrink: 0; }

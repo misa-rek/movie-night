@@ -164,9 +164,10 @@
   }
 
   // Match new titles and refresh old streaming info, a few at a time.
-  let syncing = false;
+  let syncing = false, syncAgain = false;
   async function sync() {
-    if (!apiKey || syncing) return;
+    if (!apiKey) return;
+    if (syncing) { syncAgain = true; return; }
     syncing = true;
     try {
       await loadProviders();
@@ -176,10 +177,10 @@
         try {
           if (it.match === 'pending') await autoMatch(it);
           else await applyMatch(it, it.tmdb.type, it.tmdb.id);
-        } catch (e) { if (e.message === 'badkey') throw e; }
+        } catch (e) { if (e.message === 'badkey' || navigator.onLine === false) throw e; }
         done++;
         ui.busy = `Finding posters and streaming info… ${done} of ${todo.length}`;
-        if (done % 4 === 0 || done === todo.length) { persist(); render(); }
+        if (done % 4 === 0 || done === todo.length) { persist(); quietRender(); }
       };
       const queue = todo.slice();
       await Promise.all([0, 1, 2].map(async () => { while (queue.length) await work(queue.shift()); }));
@@ -191,7 +192,8 @@
       ui.error = e.message === 'badkey' ? 'That TMDB key didn\'t work. Check it in Settings.' : 'Couldn\'t reach TMDB right now. Try again later.';
     }
     syncing = false;
-    render();
+    quietRender();
+    if (syncAgain) { syncAgain = false; sync(); }
   }
 
   async function loadProviders(force) {
@@ -211,17 +213,17 @@
   }
 
   // Library = what's streaming now on the services you pay for.
-  let libLoading = false;
-  const libStale = () => apiKey && data.services.length && (lib.svc !== data.services.slice().sort().join(',') || Date.now() - lib.ts > DAY);
+  let libLoading = false, libFailed = 0; // after a failure, wait 5 minutes before trying again by itself
+  const libStale = () => Date.now() - libFailed > 5 * 6e4 && apiKey && data.services.length && (lib.svc !== data.services.slice().sort().join(',') || Date.now() - lib.ts > DAY);
   async function loadLibrary(force) {
     const svc = data.services.slice().sort().join(',');
     if (!apiKey || !svc || libLoading) return;
     if (!force && lib.svc === svc && Date.now() - lib.ts < DAY && lib.items.length) return;
     libLoading = true;
-    try { await fillLibrary(svc); } finally { libLoading = false; ui.busy = ''; }
+    try { await fillLibrary(svc); libFailed = 0; ui.error = ''; } catch (e) { libFailed = Date.now(); throw e; } finally { libLoading = false; ui.busy = ''; }
   }
   async function fillLibrary(svc) {
-    ui.busy = 'Loading what\'s streaming…'; render();
+    ui.busy = 'Loading what\'s streaming…'; quietRender();
     const all = new Map();
     for (const pid of data.services) {
       for (const type of ['movie', 'tv']) {
@@ -439,7 +441,7 @@
       <div style="margin-bottom:10px">${sortSelect('wSort')}</div>
       <input type="search" id="wlSearch" placeholder="Search your list" value="${esc(ui.wq)}" autocomplete="off" aria-label="Search your list" style="margin-bottom:10px">
       <div class="list" id="wlList">${watchListHtml()}</div>
-      ${backupOld ? `<div class="banner" style="margin-top:16px">Your list is only saved on this device. Copy a backup now and then, and paste it somewhere safe like your Notes.<br><button class="btn fill" data-act="copyBackup">Copy backup</button> <span class="small" id="backupMsg"></span></div>` : ''}`;
+      ${backupOld ? `<div class="banner" style="margin-top:16px">Your list is only saved on this device. Copy a backup now and then, and paste it somewhere safe like your Notes.<br><button class="btn fill" data-act="copyBackup">Copy backup</button> <span class="small backup-msg"></span></div>` : ''}`;
   }
 
   const fold = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -484,8 +486,8 @@
     const opt = (k, v, l, cur) => `<button data-act="itemSet" data-k="${k}" data-v="${v}" class="${cur === v ? 'on' : ''}">${l}</button>`;
     // Tap a thumb to vote; tap the same thumb again to clear it.
     const vote = (who, name) => `<div class="voter"><span>${name}</span>
-      <button class="thumb ${it.votes[who] === 1 ? 'up' : ''}" data-act="vote" data-who="${who}" data-v="1" aria-label="${name}: keen">${THUMB_UP}</button>
-      <button class="thumb ${it.votes[who] === 0 ? 'down' : ''}" data-act="vote" data-who="${who}" data-v="0" aria-label="${name}: not keen">${THUMB_DOWN}</button></div>`;
+      <button class="vote-btn ${it.votes[who] === 1 ? 'up' : ''}" data-act="vote" data-who="${who}" data-v="1" aria-label="${name}: keen">${THUMB_UP}</button>
+      <button class="vote-btn ${it.votes[who] === 0 ? 'down' : ''}" data-act="vote" data-who="${who}" data-v="0" aria-label="${name}: not keen">${THUMB_DOWN}</button></div>`;
     const autoW = t ? (weightOf(t.genres) === 'heavy' ? 'Heavy' : 'Light') : '?';
     openSheet(`
       <div class="sheet-head">
@@ -514,7 +516,7 @@
         <div><div class="label">Light or heavy?</div><div class="seg">${opt('weight', '', 'Auto (' + autoW + ')', it.over.weight || '')}${opt('weight', 'light', 'Light', it.over.weight || '')}${opt('weight', 'heavy', 'Heavy', it.over.weight || '')}</div></div>
         <div><div class="label">Mood</div><div class="seg">${opt('mood', '', 'Auto', it.over.mood || '')}${opt('mood', 'laugh', 'Laugh', it.over.mood || '')}${opt('mood', 'cry', 'Cry', it.over.mood || '')}${opt('mood', 'thrill', 'Thrill', it.over.mood || '')}</div></div>
         <div><label class="label" for="note">Note</label><textarea id="note" placeholder="e.g. Mum recommended">${esc(it.note)}</textarea>
-          <button class="btn" style="margin-top:6px" data-act="saveNote">Save note</button></div>` : ''}
+          <div class="small">Saves as you type.</div></div>` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn quiet" data-act="fixMatch">Wrong match?</button>
           <button class="btn quiet" data-act="remove">Remove</button>
@@ -583,20 +585,64 @@
             <button class="btn" data-act="copyBackup">Copy</button>
             <button class="btn quiet" data-act="restore">Restore from pasted backup</button>
           </div>
-          <div class="small" id="backupMsg"></div>
+          <div class="small backup-msg" id="backupMsg"></div>
         </div>
       </div>`);
   }
 
   // ---------- render ----------
-  function render() {
-    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  // Background updates wait while someone is typing, so the box (and phone keyboard) isn't pulled away.
+  let renderWaiting = false;
+  const typing = () => { const el = document.activeElement; return !!el && ['wlSearch', 'note', 'epS', 'epE'].includes(el.id); };
+  function quietRender() { if (typing()) { renderWaiting = true; renderBanner(); } else render(); }
+  document.addEventListener('focusout', () => setTimeout(() => { if (renderWaiting && !typing()) render(); }, 400));
+
+  function renderBanner() {
     const msg = ui.error || ui.busy || (!apiKey ? 'Welcome! Add your free TMDB key in Settings to load posters and NZ streaming info.' : '');
     $('banner').hidden = !msg;
     $('banner').innerHTML = esc(msg) + (!apiKey ? '<br><button class="btn fill" data-act="settings">Open Settings</button>' : '');
+  }
+
+  function render() {
+    renderWaiting = false;
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+    renderBanner();
     $('view').innerHTML = ui.tab === 'decide' ? viewDecide() : ui.tab === 'library' ? viewLibrary() : viewWatch();
-    if (!libLoading && !syncing && libStale()) loadLibrary().then(render).catch(() => { ui.error = 'Couldn\'t load what\'s streaming. Try again later.'; render(); });
-    if (sheetFor && sheetFor.kind === 'item') { const it = data.items.find(i => i.id === sheetFor.id); if (it) { const st = $('sheet').scrollTop; sheetItem(it); $('sheet').scrollTop = st; } }
+    if (!libLoading && !syncing && libStale()) loadLibrary().then(quietRender).catch(() => { ui.error = 'Couldn\'t load what\'s streaming. Try again later.'; quietRender(); });
+    if (sheetFor && sheetFor.kind === 'item') { const it = data.items.find(i => i.id === sheetFor.id); if (it) { const st = $('sheet').scrollTop;
+      const typed = ['epS', 'epE'].map($).filter(el => el && el.value !== el.defaultValue).map(el => [el.id, el.value]); // not saved yet
+      sheetItem(it); $('sheet').scrollTop = st;
+      typed.forEach(([id, v]) => { if ($(id)) $(id).value = v; }); } }
+  }
+
+  // ---------- undo message ----------
+  let undoFn = null, toastTimer = 0;
+  function hideToast() { clearTimeout(toastTimer); undoFn = null; $('toast').hidden = true; $('toast').innerHTML = ''; }
+  function toast(text, undo, ms) {
+    hideToast(); undoFn = undo;
+    $('toast').innerHTML = `<span>${esc(text)}</span><button class="btn fill" data-act="undo">Undo</button>`;
+    $('toast').hidden = false;
+    toastTimer = setTimeout(hideToast, ms);
+  }
+
+  // ---------- backup ----------
+  const titles = n => n + (n === 1 ? ' title' : ' titles');
+  const backupText = () => JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services });
+  // The Watchlist reminder and Settings both have a message line: use the one in front.
+  const say = t => { const el = ($('sheetWrap').hidden ? $('view') : $('sheet')).querySelector('.backup-msg'); if (el) el.textContent = t; };
+  function readBackup() {
+    try {
+      const d = JSON.parse($('backup').value);
+      if (d.app !== 'movie-night' || !Array.isArray(d.items)) return null;
+      const items = d.items.filter(i => i && typeof i === 'object' && (i.q || i.tmdb)).map(i => {
+        const base = newItem({ q: '' }), it = { ...base, ...i };
+        it.id = String(it.id).replace(/[^\w-]/g, '') || base.id;
+        it.votes = { ...base.votes, ...i.votes }; it.over = i.over || {}; it.candidates = i.candidates || [];
+        if (!['towatch', 'watching', 'watched'].includes(it.status)) it.status = 'towatch';
+        return it;
+      });
+      return { items, services: Array.isArray(d.services) ? d.services.map(Number).filter(Boolean) : [] };
+    } catch (e) { return null; }
   }
 
   // ---------- clicks ----------
@@ -649,8 +695,12 @@
           persist(); render(); break;
         }
         case 'saveEp': { const s = +$('epS').value, n = +$('epE').value; cur.ep = s && n ? { s, e: n } : null; if (cur.ep && cur.status === 'towatch') cur.status = 'watching'; persist(); render(); break; }
-        case 'saveNote': cur.note = $('note').value.trim(); persist(); render(); break;
-        case 'remove': data.items = data.items.filter(i => i !== cur); persist(); closeSheet(); break;
+        case 'remove': {
+          const at = data.items.indexOf(cur);
+          data.items = data.items.filter(i => i !== cur); persist(); closeSheet();
+          toast(`Removed ${titleOf(cur)}`, () => { data.items.splice(at, 0, cur); persist(); render(); }, 10000);
+          break;
+        }
         case 'fixMatch': sheetSearch(cur); break;
         case 'pick': {
           const type = b.dataset.type, tid = +b.dataset.tid;
@@ -668,34 +718,44 @@
           break;
         }
         case 'toggleService': {
+          libFailed = 0;
           const n = +id; data.services = data.services.includes(n) ? data.services.filter(x => x !== n) : [...data.services, n];
           persist(); b.classList.toggle('on'); render(); break;
         }
         case 'forgetKey': apiKey = ''; save(LS.key, ''); closeSheet(); break;
         case 'recheck': data.items.forEach(i => { if (i.prov) i.prov.ts = 0; }); persist(); closeSheet(); sync(); break;
-        case 'makeBackup': $('backup').value = JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services }); break;
+        case 'makeBackup': $('backup').value = backupText(); break;
         case 'copyBackup': {
-          const txt = ($('backup') && $('backup').value) || JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services });
-          if ($('backup')) $('backup').value = txt;
+          const txt = backupText(); // always the current list, never whatever is in the box
           try {
             await navigator.clipboard.writeText(txt);
             data.lastBackup = Date.now(); persist();
-            $('backupMsg').textContent = 'Copied. Paste it into your Notes.';
+            say('Copied. Paste it into your Notes.');
           } catch (err) {
-            if ($('backup')) $('backup').select();
-            $('backupMsg').textContent = 'Couldn\'t copy automatically. Use Settings → Backup.';
+            if ($('backup')) { $('backup').value = txt; $('backup').select(); }
+            say($('backup') ? 'Couldn\'t copy automatically. Copy the text in the box.' : 'Couldn\'t copy automatically. Use Settings → Backup.');
           }
           break;
         }
         case 'restore': {
-          try {
-            const d = JSON.parse($('backup').value);
-            if (d.app !== 'movie-night' || !Array.isArray(d.items)) throw 0;
-            data.items = d.items; data.services = d.services || []; persist();
-            $('backupMsg').textContent = 'Restored ' + d.items.length + ' titles.'; render();
-          } catch (err) { $('backupMsg').textContent = 'That doesn\'t look like a Movie Night backup.'; }
+          const d = readBackup();
+          if (!d) { say('That doesn\'t look like a Movie Night backup.'); break; }
+          $('backupMsg').innerHTML = `<div class="banner" style="margin:10px 0 0">This swaps your current ${titles(data.items.length)} for the ${titles(d.items.length)} in the backup.<br>
+            <button class="btn fill" data-act="restoreYes">Replace my list</button> <button class="btn quiet" data-act="restoreNo">Cancel</button></div>`;
+          $('backupMsg').scrollIntoView({ block: 'nearest' });
           break;
         }
+        case 'restoreNo': say(''); break;
+        case 'restoreYes': {
+          const d = readBackup();
+          if (!d) { say('That doesn\'t look like a Movie Night backup.'); break; }
+          const old = { items: data.items, services: data.services };
+          data.items = d.items; data.services = d.services; libFailed = 0; persist();
+          say('Restored ' + titles(d.items.length) + '.'); render(); sync();
+          toast('List replaced', () => { data.items = old.items; data.services = old.services; persist(); if (sheetFor) closeSheet(); else render(); }, 20000);
+          break;
+        }
+        case 'undo': { const fn = undoFn; hideToast(); if (fn) fn(); break; }
       }
     } catch (err) {
       ui.error = err.message === 'badkey' ? 'That TMDB key didn\'t work. Check it in Settings.' : 'Something went wrong talking to TMDB. Try again.';
@@ -724,6 +784,7 @@
   });
 
   document.addEventListener('input', e => {
+    if (e.target.id === 'note' && sheetFor && sheetFor.kind === 'item') { const it = findItem(sheetFor.id); if (it) { it.note = e.target.value.trim(); persist(); } }
     if (e.target.id === 'wlSearch') { ui.wq = e.target.value; $('wlList').innerHTML = watchListHtml(); }
   });
 
@@ -741,6 +802,8 @@
   });
   $('openSettings').addEventListener('click', sheetSettings);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sheetWrap').hidden) closeSheet(); });
+
+  window.addEventListener('online', () => { libFailed = 0; ui.error = ''; sync(); });
 
   render();
   sync();
