@@ -589,7 +589,8 @@
   const findLib = id => lib.items.find(x => x.type + ':' + x.id === id);
 
   async function addFromTmdb(type, id) {
-    if (data.items.some(i => keyOf(i.tmdb) === type + ':' + id)) return;
+    const have = data.items.find(i => keyOf(i.tmdb) === type + ':' + id);
+    if (have) { have.added = Date.now(); persist(); return; } // already there: move it to the top of "Recently added"
     const it = newItem({ q: '' });
     await applyMatch(it, type, id);
     it.q = it.tmdb.title; it.match = 'confirmed';
@@ -641,7 +642,11 @@
           if (sheetFor.id) { const it = findItem(sheetFor.id); await applyMatch(it, type, tid); it.match = 'confirmed'; persist(); sheetItem(it); render(); }
           else {
             const have = data.items.find(i => keyOf(i.tmdb) === type + ':' + tid);
-            if (have) { ui.moreOpen = false; sheetItem(have); break; }
+            if (have) {
+              have.added = Date.now(); persist();
+              ui.tab = 'watch'; ui.status = have.status; ui.wq = ''; ui.wSort = 'added-new'; save('mn.wSort', 'added-new');
+              ui.moreOpen = false; sheetItem(have); render(); break;
+            }
             await addFromTmdb(type, tid); ui.tab = 'watch'; ui.status = 'towatch'; closeSheet();
           }
           break;
