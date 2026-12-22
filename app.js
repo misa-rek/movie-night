@@ -72,7 +72,7 @@
     tab: ['decide', 'library', 'watch'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'decide',
     kind: 'any', weight: 'any', mood: 'any', off: [], notStreaming: true,
     libF: 'all', libKind: 'any', status: 'towatch', busy: '', error: '',
-    lang: 'any', dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
+    lang: 'any', showSeen: false, limit: 25, dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
   };
 
   // ---------- TMDB ----------
@@ -256,7 +256,7 @@
     const p = it.prov || { stream: [] };
     const mine = p.stream.filter(s => data.services.includes(s.id));
     if (mine.length) return { cls: 'w-stream', text: 'On ' + mine.map(s => s.name).join(', ') };
-    if (p.stream.length) return { cls: data.services.length ? 'w-rent' : 'w-stream', text: 'On ' + p.stream.slice(0, 2).map(s => s.name).join(', ') + (data.services.length ? ' (not one of yours)' : '') };
+    if (p.stream.length) return { cls: data.services.length ? 'w-rent' : 'w-stream', text: (data.services.length ? 'Only on ' : 'On ') + p.stream[0].name };
     if (p.rent) return { cls: 'w-rent', text: 'Rent or buy only' };
     return { cls: 'w-none', text: 'Not available in NZ' };
   }
@@ -303,24 +303,20 @@
     const active = data.services.filter(s => !ui.off.includes(s));
     const pool = [];
     for (const it of data.items) {
-      if (!it.tmdb || it.status === 'watched' || !langOk(it.tmdb, it)) continue;
+      if (!it.tmdb || (it.status === 'watched' && !ui.showSeen) || !langOk(it.tmdb, it)) continue;
       const streamsMine = (it.prov ? it.prov.stream : []).some(s => active.includes(s.id));
       const streamsAny = data.services.length === 0 && it.prov && it.prov.stream.length;
       if (!streamsMine && !streamsAny && !ui.notStreaming) continue;
       pool.push({ src: 'list', it, t: it.tmdb, g: it.tmdb.genres, over: it.over });
     }
-    for (const x of lib.items) {
-      if (inList.has(x.type + ':' + x.id)) continue;
-      if (!x.svc.some(s => active.includes(s)) || !langOk(x)) continue;
-      pool.push({ src: 'lib', x, t: x, g: x.genres, over: null });
-    }
+    // Decide only suggests titles from the watchlist (the Library is for browsing and adding).
     return pool.filter(p => ui.kind === 'any' || p.t.type === ui.kind).map(p => {
       let sc = 50; const why = [];
       const w = weightOf(p.g, p.over), m = moodsOf(p.g, p.over);
       if (ui.weight === 'any' || w === ui.weight) sc += 20;
       if (ui.mood === 'any') sc += 20; else if (m.includes(ui.mood)) sc += 25; else sc -= 15;
       if (p.src === 'list') {
-        sc += 10; why.push('On your watchlist');
+        sc += 10;
         const v = p.it.votes;
         if (v.misa === 1 && v.jon === 1) { sc += 10; why.push('you\'re both keen'); }
         else if (v.misa === 0 || v.jon === 0) sc -= 10;
@@ -328,7 +324,7 @@
       }
       const where = p.src === 'list' ? whereOf(p.it) : { cls: 'w-stream', text: 'On ' + p.x.svc.map(provName).join(', ') };
       return { ...p, sc: Math.max(5, Math.min(100, sc)), why: why.join(' · '), where, w, m };
-    }).sort((a, b) => b.sc - a.sc || (a.src === 'list' ? -1 : 1)).slice(0, 25)
+    }).sort((a, b) => b.sc - a.sc || (b.it.added || 0) - (a.it.added || 0))
       .sort(ui.dSort === 'match' ? () => 0 : sorter(ui.dSort, r => r.src === 'list'
         ? { title: titleOf(r.it), added: r.it.added, date: r.it.tmdb.date }
         : { title: r.x.title, added: 0, date: r.x.date }));
@@ -339,7 +335,7 @@
 
   function viewDecide() {
     const svcChips = data.services.map(id => `<button class="chip ${ui.off.includes(id) ? '' : 'on'}" data-act="svc" data-id="${id}">${esc(provName(id))}</button>`).join('');
-    const ranked = decidePool();
+    const all = decidePool(), ranked = all.slice(0, ui.limit);
     return `
       <section class="panel">
         <div><div class="label">Movie or TV show?</div>${segBtns('kind', [['movie', 'Movie'], ['tv', 'TV show'], ['any', 'Either']])}</div>
@@ -352,8 +348,9 @@
           </div>
           ${data.services.length ? '' : '<div class="small" style="margin-top:6px">Pick the services you pay for in Settings.</div>'}
         </div>
+        <label class="check"><input type="checkbox" id="showSeen" ${ui.showSeen ? 'checked' : ''}> Include ones we've already seen</label>
       </section>
-      <div class="row-head"><h2>Best matches</h2><span class="small">${ranked.length} shown</span></div>
+      <div class="row-head"><h2>Best matches</h2><span class="small">${all.length} match${all.length === 1 ? '' : 'es'}</span></div>
       <div style="margin-bottom:10px">${sortSelect('dSort', [['match', 'Best match']])}</div>
       <div class="list">
         ${ranked.map((r, i) => `
@@ -367,7 +364,8 @@
             </div>
             <div class="score"><b>${r.sc}%</b><span class="small">match</span></div>
           </button>`).join('') || `<div class="empty">${apiKey ? 'Nothing fits. Try loosening a filter.' : 'Add your TMDB key in Settings to get started.'}</div>`}
-      </div>`;
+      </div>
+      ${all.length > ranked.length ? `<button class="btn quiet wide" style="margin-top:12px" data-act="more">Show ${Math.min(25, all.length - ranked.length)} more</button>` : ''}`;
   }
 
   // ---------- LIBRARY ----------
@@ -564,9 +562,10 @@
     const cur = sheetFor && sheetFor.kind === 'item' ? findItem(sheetFor.id) : null;
     try {
       switch (a) {
-        case 'set': ui[b.dataset.k] = b.dataset.v; render(); break;
+        case 'set': ui[b.dataset.k] = b.dataset.v; ui.limit = 25; render(); break;
+        case 'more': ui.limit += 25; render(); break;
         case 'svc': { const n = +id; ui.off = ui.off.includes(n) ? ui.off.filter(x => x !== n) : [...ui.off, n]; render(); break; }
-        case 'notStreaming': ui.notStreaming = !ui.notStreaming; render(); break;
+        case 'notStreaming': ui.notStreaming = !ui.notStreaming; ui.limit = 25; render(); break;
         case 'libF': ui.libF = b.dataset.v; render(); break;
         case 'openItem': sheetItem(findItem(id)); break;
         case 'openLib': { const x = findLib(id); if (x) sheetLib(x); else { const it = data.items.find(i => keyOf(i.tmdb) === id); if (it) sheetItem(it); } break; }
@@ -649,6 +648,7 @@
   });
 
   document.addEventListener('change', e => {
+    if (e.target.id === 'showSeen') { ui.showSeen = e.target.checked; ui.limit = 25; render(); return; }
     const k = e.target.dataset && e.target.dataset.sort;
     if (!k) return;
     ui[k] = e.target.value; save('mn.' + k, ui[k]); render();
