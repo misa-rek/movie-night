@@ -1,0 +1,585 @@
+// Movie Night – Míša & Jon's "what shall we watch?" site.
+// Everything is saved in this browser (localStorage). Use Settings → Backup to move it.
+{
+  const API = 'https://api.themoviedb.org/3';
+  const IMG = 'https://image.tmdb.org/t/p/';
+  const LS = { key: 'mn.key', data: 'mn.data', lib: 'mn.lib' };
+  const WEEK = 7 * 864e5, DAY = 864e5;
+
+  // ---------- small helpers ----------
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const load = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+  const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+  const yearOf = s => parseInt(String(s || '').slice(0, 4)) || null;
+  const keyOf = t => t ? t.type + ':' + t.id : '';
+  const mins = m => !m ? '' : m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60 ? (m % 60) + 'm' : '') : m + 'm';
+
+  // ---------- saved state ----------
+  let apiKey = load(LS.key, '');
+  let data = load(LS.data, null);
+  if (!data) {
+    data = {
+      items: (window.STARTER_LIST || []).map((s, i) => newItem(s, 's' + i)),
+      services: [],        // provider ids Míša & Jon pay for
+      providerList: [],    // NZ providers from TMDB
+      providerTs: 0
+    };
+    save(LS.data, data);
+  }
+  let lib = load(LS.lib, { items: [], ts: 0, svc: '' });
+
+  function newItem(s, id) {
+    return {
+      id: id || 'i' + Date.now() + Math.random().toString(36).slice(2, 6),
+      q: s.q, year: s.year || null, hint: s.hint || '', label: s.label || '', czech: !!s.czech,
+      status: 'towatch', votes: { misa: null, jon: null }, note: '', ep: null,
+      tmdb: null, prov: null, match: 'pending', candidates: [], over: {}
+    };
+  }
+  const persist = () => save(LS.data, data);
+
+  // ---------- what's on screen ----------
+  const ui = {
+    tab: ['decide', 'library', 'watch'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'decide',
+    kind: 'any', weight: 'any', mood: 'any', off: [], notStreaming: true,
+    libF: 'all', libKind: 'any', status: 'towatch', busy: '', error: ''
+  };
+
+  // ---------- TMDB ----------
+  async function tm(path, params = {}) {
+    const u = new URL(API + path);
+    const k = apiKey.trim();
+    const headers = { accept: 'application/json' };
+    if (k.length > 40) headers.Authorization = 'Bearer ' + k; else params.api_key = k;
+    for (const [a, b] of Object.entries(params)) if (b != null && b !== '') u.searchParams.set(a, b);
+    const r = await fetch(u, { headers });
+    if (r.status === 401) throw new Error('badkey');
+    if (!r.ok) throw new Error('TMDB error ' + r.status);
+    return r.json();
+  }
+
+  const slim = r => ({
+    type: r.media_type, id: r.id, title: r.title || r.name,
+    year: yearOf(r.release_date || r.first_air_date), poster: r.poster_path
+  });
+
+  async function fetchDetails(type, id) {
+    const d = await tm(`/${type}/${id}`, { append_to_response: 'watch/providers', language: 'en-NZ' });
+    const nz = (d['watch/providers'] && d['watch/providers'].results && d['watch/providers'].results.NZ) || {};
+    const seen = new Set(), stream = [];
+    for (const p of [...(nz.flatrate || []), ...(nz.free || []), ...(nz.ads || [])]) {
+      if (!seen.has(p.provider_id)) { seen.add(p.provider_id); stream.push({ id: p.provider_id, name: p.provider_name }); }
+    }
+    return {
+      tmdb: {
+        type, id, title: d.title || d.name,
+        year: yearOf(d.release_date || d.first_air_date),
+        poster: d.poster_path,
+        runtime: d.runtime || null,
+        epRuntime: (d.episode_run_time || [])[0] || (d.last_episode_to_air && d.last_episode_to_air.runtime) || null,
+        seasons: d.number_of_seasons || null,
+        genres: (d.genres || []).map(g => g.id),
+        genreNames: (d.genres || []).map(g => g.name),
+        overview: d.overview || ''
+      },
+      prov: { stream, rent: !!((nz.rent || []).length || (nz.buy || []).length), link: nz.link || null, ts: Date.now() }
+    };
+  }
+
+  async function applyMatch(it, type, id) {
+    const d = await fetchDetails(type, id);
+    it.tmdb = d.tmdb; it.prov = d.prov;
+  }
+
+  async function autoMatch(it) {
+    const res = await tm('/search/multi', { query: it.q, include_adult: 'false', language: 'en-NZ' });
+    const c = (res.results || []).filter(r => r.media_type === 'movie' || r.media_type === 'tv');
+    const q = it.q.toLowerCase();
+    const score = r => {
+      let s = 0;
+      const t = (r.title || r.name || '').toLowerCase(), o = (r.original_title || r.original_name || '').toLowerCase();
+      if (t === q || o === q) s += 5;
+      if (it.hint && r.media_type === it.hint) s += 3;
+      const y = yearOf(r.release_date || r.first_air_date);
+      if (it.year && y) s += y === it.year ? 4 : Math.abs(y - it.year) <= 1 ? 2 : 0;
+      s += Math.min(2, (r.popularity || 0) / 50);
+      return s;
+    };
+    c.sort((a, b) => score(b) - score(a));
+    it.candidates = c.slice(0, 8).map(slim);
+    if (!c.length) { it.match = 'notfound'; return; }
+    await applyMatch(it, c[0].media_type, c[0].id);
+    it.match = 'auto';
+  }
+
+  // Match new titles and refresh old streaming info, a few at a time.
+  let syncing = false;
+  async function sync() {
+    if (!apiKey || syncing) return;
+    syncing = true;
+    try {
+      await loadProviders();
+      const todo = data.items.filter(it => it.match === 'pending' || (it.tmdb && (!it.prov || Date.now() - it.prov.ts > WEEK)));
+      let done = 0;
+      const work = async it => {
+        try {
+          if (it.match === 'pending') await autoMatch(it);
+          else await applyMatch(it, it.tmdb.type, it.tmdb.id);
+        } catch (e) { if (e.message === 'badkey') throw e; }
+        done++;
+        ui.busy = `Finding posters and streaming info… ${done} of ${todo.length}`;
+        if (done % 4 === 0 || done === todo.length) { persist(); render(); }
+      };
+      const queue = todo.slice();
+      await Promise.all([0, 1, 2].map(async () => { while (queue.length) await work(queue.shift()); }));
+      persist();
+      ui.busy = ''; ui.error = '';
+      if (data.services.length) await loadLibrary();
+    } catch (e) {
+      ui.busy = '';
+      ui.error = e.message === 'badkey' ? 'That TMDB key didn\'t work. Check it in Settings.' : 'Couldn\'t reach TMDB right now. Try again later.';
+    }
+    syncing = false;
+    render();
+  }
+
+  async function loadProviders(force) {
+    if (!force && data.providerList.length && Date.now() - data.providerTs < WEEK) return;
+    const [m, t] = await Promise.all([
+      tm('/watch/providers/movie', { watch_region: 'NZ' }),
+      tm('/watch/providers/tv', { watch_region: 'NZ' })
+    ]);
+    const map = new Map();
+    for (const p of [...(m.results || []), ...(t.results || [])]) {
+      const pr = (p.display_priorities && p.display_priorities.NZ) ?? p.display_priority ?? 99;
+      if (!map.has(p.provider_id) || map.get(p.provider_id).pr > pr) map.set(p.provider_id, { id: p.provider_id, name: p.provider_name, pr });
+    }
+    data.providerList = [...map.values()].sort((a, b) => a.pr - b.pr).slice(0, 30);
+    data.providerTs = Date.now();
+    persist();
+  }
+
+  // Library = what's streaming now on the services you pay for.
+  let libLoading = false;
+  const libStale = () => apiKey && data.services.length && (lib.svc !== data.services.slice().sort().join(',') || Date.now() - lib.ts > DAY);
+  async function loadLibrary(force) {
+    const svc = data.services.slice().sort().join(',');
+    if (!apiKey || !svc || libLoading) return;
+    if (!force && lib.svc === svc && Date.now() - lib.ts < DAY && lib.items.length) return;
+    libLoading = true;
+    try { await fillLibrary(svc); } finally { libLoading = false; ui.busy = ''; }
+  }
+  async function fillLibrary(svc) {
+    ui.busy = 'Loading what\'s streaming…'; render();
+    const all = new Map();
+    for (const pid of data.services) {
+      for (const type of ['movie', 'tv']) {
+        for (const page of [1, 2]) {
+          const r = await tm(`/discover/${type}`, {
+            watch_region: 'NZ', with_watch_providers: pid,
+            with_watch_monetization_types: 'flatrate|free|ads',
+            sort_by: 'popularity.desc', page, language: 'en-NZ'
+          });
+          for (const x of r.results || []) {
+            const k = type + ':' + x.id;
+            if (!all.has(k)) all.set(k, {
+              type, id: x.id, title: x.title || x.name, year: yearOf(x.release_date || x.first_air_date),
+              poster: x.poster_path, genres: x.genre_ids || [], overview: x.overview || '', svc: [], pop: x.popularity || 0
+            });
+            const it = all.get(k);
+            if (!it.svc.includes(pid)) it.svc.push(pid);
+          }
+        }
+      }
+    }
+    lib = { items: [...all.values()].sort((a, b) => b.pop - a.pop), ts: Date.now(), svc };
+    save(LS.lib, lib);
+  }
+
+  // ---------- light / heavy and mood, from genres ----------
+  const HEAVY = [18, 10752, 80, 36, 27, 53, 10768, 99];
+  const LIGHTG = [35, 10751, 16, 10762];
+  const THRILL = [53, 28, 80, 9648, 27, 878, 10759, 10765, 12];
+  const CRY = [18, 10749];
+  function weightOf(g, over) {
+    if (over && over.weight) return over.weight;
+    g = g || [];
+    return !g.some(x => LIGHTG.includes(x)) && g.some(x => HEAVY.includes(x)) ? 'heavy' : 'light';
+  }
+  function moodsOf(g, over) {
+    if (over && over.mood) return [over.mood];
+    g = g || []; const m = [];
+    if (g.some(x => LIGHTG.includes(x))) m.push('laugh');
+    if (g.some(x => THRILL.includes(x))) m.push('thrill');
+    if (g.some(x => CRY.includes(x)) && !m.includes('laugh')) m.push('cry');
+    return m;
+  }
+  const MOODN = { laugh: 'Laugh', cry: 'Cry', thrill: 'Thrill' };
+
+  // ---------- where can we watch it ----------
+  const provName = id => (data.providerList.find(p => p.id === id) || {}).name || 'a service';
+  function whereOf(it) {
+    if (!it.tmdb) return { cls: 'w-unknown', text: apiKey ? (it.match === 'notfound' ? 'Couldn\'t find this title' : 'Looking it up…') : 'Add your TMDB key to see where' };
+    const p = it.prov || { stream: [] };
+    const mine = p.stream.filter(s => data.services.includes(s.id));
+    if (mine.length) return { cls: 'w-stream', text: 'On ' + mine.map(s => s.name).join(', ') };
+    if (p.stream.length) return { cls: data.services.length ? 'w-rent' : 'w-stream', text: 'On ' + p.stream.slice(0, 2).map(s => s.name).join(', ') + (data.services.length ? ' (not one of yours)' : '') };
+    if (p.rent) return { cls: 'w-rent', text: 'Rent or buy only' };
+    return { cls: 'w-none', text: 'Not available in NZ' };
+  }
+
+  // ---------- pictures ----------
+  const thumb = (t, cls = 'thumb') => t && t.poster
+    ? `<img class="${cls}" src="${IMG}w185${esc(t.poster)}" alt="" loading="lazy">`
+    : `<div class="${cls}"></div>`;
+  const bigPoster = (t, title) => t && t.poster
+    ? `<img class="poster" src="${IMG}w342${esc(t.poster)}" alt="Poster for ${esc(title)}" loading="lazy">`
+    : `<div class="poster-ph">${esc(title)}</div>`;
+  const titleOf = it => (it.tmdb && it.tmdb.title) || it.label || it.q;
+  const lengthOf = t => !t ? '' : t.type === 'movie' ? mins(t.runtime) : [t.seasons ? t.seasons + (t.seasons > 1 ? ' seasons' : ' season') : '', t.epRuntime ? mins(t.epRuntime) + ' eps' : ''].filter(Boolean).join(' · ');
+  const kindOf = t => !t ? '' : t.type === 'tv' ? 'TV show' : 'Movie';
+
+  // ---------- DECIDE ----------
+  function decidePool() {
+    const inList = new Set(data.items.map(i => keyOf(i.tmdb)));
+    const active = data.services.filter(s => !ui.off.includes(s));
+    const pool = [];
+    for (const it of data.items) {
+      if (!it.tmdb || it.status === 'watched') continue;
+      const streamsMine = (it.prov ? it.prov.stream : []).some(s => active.includes(s.id));
+      const streamsAny = data.services.length === 0 && it.prov && it.prov.stream.length;
+      if (!streamsMine && !streamsAny && !ui.notStreaming) continue;
+      pool.push({ src: 'list', it, t: it.tmdb, g: it.tmdb.genres, over: it.over });
+    }
+    for (const x of lib.items) {
+      if (inList.has(x.type + ':' + x.id)) continue;
+      if (!x.svc.some(s => active.includes(s))) continue;
+      pool.push({ src: 'lib', x, t: x, g: x.genres, over: null });
+    }
+    return pool.filter(p => ui.kind === 'any' || p.t.type === ui.kind).map(p => {
+      let sc = 50; const why = [];
+      const w = weightOf(p.g, p.over), m = moodsOf(p.g, p.over);
+      if (ui.weight === 'any' || w === ui.weight) sc += 20;
+      if (ui.mood === 'any') sc += 20; else if (m.includes(ui.mood)) sc += 25; else sc -= 15;
+      if (p.src === 'list') {
+        sc += 10; why.push('On your watchlist');
+        const v = p.it.votes;
+        if (v.misa === 1 && v.jon === 1) { sc += 10; why.push('you\'re both keen'); }
+        else if (v.misa === 0 || v.jon === 0) sc -= 10;
+        if (p.it.status === 'watching') { sc += 5; why.push(p.it.ep ? `up to S${p.it.ep.s} E${p.it.ep.e}` : 'you\'re partway through'); }
+      }
+      const where = p.src === 'list' ? whereOf(p.it) : { cls: 'w-stream', text: 'On ' + p.x.svc.map(provName).join(', ') };
+      return { ...p, sc: Math.max(5, Math.min(100, sc)), why: why.join(' · '), where, w, m };
+    }).sort((a, b) => b.sc - a.sc || (a.src === 'list' ? -1 : 1)).slice(0, 25);
+  }
+
+  const segBtns = (key, opts) => `<div class="seg">${opts.map(([v, l]) =>
+    `<button data-act="set" data-k="${key}" data-v="${v}" class="${ui[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+
+  function viewDecide() {
+    const svcChips = data.services.map(id => `<button class="chip ${ui.off.includes(id) ? '' : 'on'}" data-act="svc" data-id="${id}">${esc(provName(id))}</button>`).join('');
+    const ranked = decidePool();
+    return `
+      <section class="panel">
+        <div><div class="label">Movie or TV show?</div>${segBtns('kind', [['movie', 'Movie'], ['tv', 'TV show'], ['any', 'Either']])}</div>
+        <div><div class="label">Light or heavy?</div>${segBtns('weight', [['light', 'Light'], ['heavy', 'Heavy'], ['any', 'Either']])}</div>
+        <div><div class="label">Mood</div>${segBtns('mood', [['laugh', 'Laugh'], ['cry', 'Cry'], ['thrill', 'Thrill'], ['any', 'Any']])}</div>
+        <div><div class="label">Where can we watch it?</div>
+          <div class="chips">${svcChips}
+            <button class="chip dim ${ui.notStreaming ? 'on' : ''}" data-act="notStreaming">Not on our services</button>
+          </div>
+          ${data.services.length ? '' : '<div class="small" style="margin-top:6px">Pick the services you pay for in Settings.</div>'}
+        </div>
+      </section>
+      <div class="row-head"><h2>Best matches</h2><span class="small">${ranked.length} shown</span></div>
+      <div class="list">
+        ${ranked.map((r, i) => `
+          <button class="item ${i === 0 ? 'top' : ''}" data-act="${r.src === 'list' ? 'openItem' : 'openLib'}" data-id="${r.src === 'list' ? r.it.id : r.x.type + ':' + r.x.id}">
+            ${thumb(r.t)}
+            <div class="body">
+              <div class="t">${esc(r.src === 'list' ? titleOf(r.it) : r.x.title)}</div>
+              <div class="where ${r.where.cls}"><span class="dot"></span>${esc(r.where.text)}</div>
+              <div class="meta">${[kindOf(r.t), r.src === 'list' ? lengthOf(r.t) : r.t.year, r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
+              ${r.why ? `<div class="why">${esc(r.why)}</div>` : ''}
+            </div>
+            <div class="score"><b>${r.sc}%</b><span class="small">match</span></div>
+          </button>`).join('') || `<div class="empty">${apiKey ? 'Nothing fits. Try loosening a filter.' : 'Add your TMDB key in Settings to get started.'}</div>`}
+      </div>`;
+  }
+
+  // ---------- LIBRARY ----------
+  function viewLibrary() {
+    if (!apiKey) return `<div class="empty">Add your TMDB key in Settings to see what's streaming.</div>`;
+    if (!data.services.length) return `<div class="empty">Pick the services you pay for in Settings, then everything streaming on them shows up here.<br><br><button class="btn" data-act="settings">Open Settings</button></div>`;
+    const inList = new Set(data.items.map(i => keyOf(i.tmdb)));
+    const items = lib.items.filter(x => (ui.libF === 'all' || x.svc.includes(+ui.libF)) && (ui.libKind === 'any' || x.type === ui.libKind));
+    return `
+      <p class="small">What's streaming now on your services, most popular first.</p>
+      <div class="chips" style="margin-bottom:8px">
+        <button class="chip ${ui.libF === 'all' ? 'on' : ''}" data-act="libF" data-v="all">All</button>
+        ${data.services.map(id => `<button class="chip ${ui.libF === String(id) ? 'on' : ''}" data-act="libF" data-v="${id}">${esc(provName(id))}</button>`).join('')}
+      </div>
+      <div style="margin-bottom:14px">${segBtns('libKind', [['movie', 'Movies'], ['tv', 'TV shows'], ['any', 'Both']])}</div>
+      <div class="grid">
+        ${items.map(x => {
+          const on = inList.has(x.type + ':' + x.id);
+          return `<div class="tile">
+            <button class="open" data-act="openLib" data-id="${x.type}:${x.id}">${bigPoster(x, x.title)}</button>
+            <div class="meta">${esc(x.title)}${x.year ? ' · ' + x.year : ''}</div>
+            <div class="small">${esc(x.svc.map(provName).join(', '))}</div>
+            <button class="add ${on ? 'on' : ''}" data-act="${on ? 'noop' : 'addLib'}" data-id="${x.type}:${x.id}">${on ? 'On watchlist ✓' : '+ Watchlist'}</button>
+          </div>`;
+        }).join('') || '<div class="empty">Nothing loaded yet.</div>'}
+      </div>
+      <div style="margin-top:16px"><button class="btn quiet wide" data-act="reloadLib">Refresh</button></div>`;
+  }
+
+  // ---------- WATCHLIST ----------
+  function viewWatch() {
+    const counts = { towatch: 0, watching: 0, watched: 0 };
+    data.items.forEach(i => counts[i.status]++);
+    const items = data.items.filter(i => i.status === ui.status);
+    return `
+      <button class="btn dashed wide" data-act="addSearch">+ Add a film or show</button>
+      <div style="margin:12px 0">${segBtns('status', [['towatch', `To watch (${counts.towatch})`], ['watching', `Watching (${counts.watching})`], ['watched', `Watched (${counts.watched})`]])}</div>
+      <div class="list">
+        ${items.map(it => {
+          const w = whereOf(it);
+          return `<button class="item" data-act="openItem" data-id="${it.id}">
+            ${thumb(it.tmdb)}
+            <div class="body">
+              <div class="t">${esc(titleOf(it))}${it.czech ? ' <span class="small">CZ</span>' : ''}</div>
+              <div class="where ${w.cls}"><span class="dot"></span>${esc(w.text)}</div>
+              <div class="meta">${[kindOf(it.tmdb), it.tmdb && it.tmdb.year, lengthOf(it.tmdb)].filter(Boolean).map(esc).join(' · ')}</div>
+              ${it.ep ? `<span class="badge">Up to S${+it.ep.s} E${+it.ep.e}</span>` : ''}
+              ${it.match === 'notfound' ? '<span class="badge warn">Not found – tap to fix</span>' : ''}
+              ${it.note ? `<div class="why">${esc(it.note)}</div>` : ''}
+            </div>
+          </button>`;
+        }).join('') || '<div class="empty">Nothing here yet.</div>'}
+      </div>`;
+  }
+
+  // ---------- sheets (pop-ups from the bottom) ----------
+  let sheetFor = null;
+  function openSheet(html) { $('sheet').innerHTML = html; $('sheetWrap').hidden = false; }
+  function closeSheet() { $('sheetWrap').hidden = true; $('sheet').innerHTML = ''; sheetFor = null; render(); }
+  const closeBtn = `<button class="icon-btn close" data-act="close" aria-label="Close">✕</button>`;
+
+  function sheetItem(it) {
+    sheetFor = { kind: 'item', id: it.id };
+    const t = it.tmdb, w = whereOf(it);
+    const opt = (k, v, l, cur) => `<button data-act="itemSet" data-k="${k}" data-v="${v}" class="${cur === v ? 'on' : ''}">${l}</button>`;
+    const vote = who => `<div class="seg">${opt('vote-' + who, '1', 'Keen', String(it.votes[who]))}${opt('vote-' + who, '0', 'Not keen', String(it.votes[who]))}${opt('vote-' + who, 'null', 'Not sure', String(it.votes[who]))}</div>`;
+    openSheet(`
+      <div class="sheet-head">
+        ${bigPoster(t, titleOf(it))}
+        <div style="flex:1">
+          <div class="t" style="font-size:22px">${esc(titleOf(it))}</div>
+          <div class="meta">${[kindOf(t), t && t.year, lengthOf(t)].filter(Boolean).map(esc).join(' · ')}</div>
+          <div class="where ${w.cls}"><span class="dot"></span>${esc(w.text)}</div>
+          ${t && t.genreNames ? `<div class="meta">${esc(t.genreNames.join(', '))}</div>` : ''}
+          ${it.prov && it.prov.link ? `<div class="meta"><a href="${esc(it.prov.link)}" target="_blank" rel="noopener">All NZ options</a></div>` : ''}
+        </div>
+        ${closeBtn}
+      </div>
+      ${t && t.overview ? `<p class="overview">${esc(t.overview)}</p>` : ''}
+      <div class="stack">
+        <div><div class="label">Status</div><div class="seg">${opt('status', 'towatch', 'To watch', it.status)}${opt('status', 'watching', 'Watching', it.status)}${opt('status', 'watched', 'Watched', it.status)}</div></div>
+        ${t && t.type === 'tv' ? `<div><div class="label">Where we're up to</div>
+          <div class="ep"><label class="small" for="epS">Season</label><input type="number" id="epS" min="1" value="${it.ep ? +it.ep.s : ''}">
+          <label class="small" for="epE">Episode</label><input type="number" id="epE" min="1" value="${it.ep ? +it.ep.e : ''}">
+          <button class="btn" data-act="saveEp">Save</button></div></div>` : ''}
+        <div><div class="label">Míša</div>${vote('misa')}</div>
+        <div><div class="label">Jon</div>${vote('jon')}</div>
+        <div><div class="label">Light or heavy? (auto guesses from the genre)</div><div class="seg">${opt('weight', '', 'Auto: ' + (t ? (weightOf(t.genres) === 'heavy' ? 'Heavy' : 'Light') : '?'), it.over.weight || '')}${opt('weight', 'light', 'Light', it.over.weight || '')}${opt('weight', 'heavy', 'Heavy', it.over.weight || '')}</div></div>
+        <div><div class="label">Mood</div><div class="seg">${opt('mood', '', 'Auto', it.over.mood || '')}${opt('mood', 'laugh', 'Laugh', it.over.mood || '')}${opt('mood', 'cry', 'Cry', it.over.mood || '')}${opt('mood', 'thrill', 'Thrill', it.over.mood || '')}</div></div>
+        <div><label class="label" for="note">Note</label><textarea id="note" placeholder="e.g. Mum recommended">${esc(it.note)}</textarea>
+          <button class="btn" style="margin-top:6px" data-act="saveNote">Save note</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" data-act="fixMatch">Wrong match?</button>
+          <button class="btn quiet" data-act="remove">Remove from list</button>
+        </div>
+      </div>`);
+  }
+
+  function sheetLib(x) {
+    sheetFor = { kind: 'lib', id: x.type + ':' + x.id };
+    const on = data.items.some(i => keyOf(i.tmdb) === x.type + ':' + x.id);
+    openSheet(`
+      <div class="sheet-head">${bigPoster(x, x.title)}
+        <div style="flex:1"><div class="t" style="font-size:22px">${esc(x.title)}</div>
+          <div class="meta">${[kindOf(x), x.year].filter(Boolean).map(esc).join(' · ')}</div>
+          <div class="where w-stream"><span class="dot"></span>On ${esc(x.svc.map(provName).join(', '))}</div>
+        </div>${closeBtn}</div>
+      ${x.overview ? `<p class="overview">${esc(x.overview)}</p>` : ''}
+      ${on ? '<p class="small">Already on your watchlist.</p>' : `<button class="btn fill wide" data-act="addLib" data-id="${x.type}:${x.id}">+ Add to watchlist</button>`}`);
+  }
+
+  function sheetSearch(forItem) {
+    sheetFor = { kind: 'search', id: forItem ? forItem.id : null };
+    const it = forItem;
+    openSheet(`
+      <div class="sheet-head"><div class="t" style="font-size:22px">${it ? 'Pick the right one' : 'Add a film or show'}</div>${closeBtn}</div>
+      ${apiKey ? '' : '<p class="small">Add your TMDB key in Settings first.</p>'}
+      <form id="searchForm" class="stack" style="margin-top:10px">
+        <label class="label" for="q">Search any title, streaming or not</label>
+        <input type="text" id="q" value="${it ? esc(it.q) : ''}" placeholder="e.g. Severance" autocomplete="off">
+        <button class="btn fill" type="submit">Search</button>
+      </form>
+      <div class="list" id="results" style="margin-top:12px">${it && it.candidates.length ? resultsHtml(it.candidates) : ''}</div>`);
+    if (!it) setTimeout(() => $('q') && $('q').focus(), 50);
+  }
+  const resultsHtml = rs => rs.map(r => `
+    <button class="item" data-act="pick" data-type="${r.type}" data-tid="${r.id}">
+      ${thumb(r)}<div class="body"><div class="t">${esc(r.title)}</div><div class="meta">${esc(kindOf(r))}${r.year ? ' · ' + r.year : ''}</div></div>
+    </button>`).join('') || '<div class="empty">No results.</div>';
+
+  function sheetSettings() {
+    sheetFor = { kind: 'settings' };
+    const chips = data.providerList.map(p => `<button class="chip ${data.services.includes(p.id) ? 'on' : ''}" data-act="toggleService" data-id="${p.id}">${esc(p.name)}</button>`).join('');
+    openSheet(`
+      <div class="sheet-head"><div class="t" style="font-size:22px">Settings</div>${closeBtn}</div>
+      <div class="stack" style="margin-top:12px">
+        <form id="keyForm" class="stack">
+          <label class="label" for="key">TMDB key (API Read Access Token)</label>
+          <input type="password" id="key" autocomplete="off" placeholder="${apiKey ? 'Saved – paste a new one to replace it' : 'Paste your key here'}">
+          <div class="small">Saved in this browser only. It's never in the code.</div>
+          <button class="btn fill" type="submit">Save key</button>
+          ${apiKey ? '<button class="btn quiet" type="button" data-act="forgetKey">Remove key from this device</button>' : ''}
+        </form>
+        <div><div class="label">Services we pay for</div>
+          <div class="chips">${chips || '<span class="small">Save your key first, then the NZ services show here.</span>'}</div></div>
+        <button class="btn quiet" data-act="recheck">Re-check streaming info now</button>
+        <div><div class="label">Backup</div>
+          <div class="small" style="margin-bottom:6px">Your list lives in this browser. Copy the backup to keep it safe, or paste it on another device to move it.</div>
+          <textarea id="backup" spellcheck="false"></textarea>
+          <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+            <button class="btn" data-act="makeBackup">Show backup</button>
+            <button class="btn" data-act="copyBackup">Copy</button>
+            <button class="btn quiet" data-act="restore">Restore from pasted backup</button>
+          </div>
+          <div class="small" id="backupMsg"></div>
+        </div>
+      </div>`);
+  }
+
+  // ---------- render ----------
+  function render() {
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+    const msg = ui.error || ui.busy || (!apiKey ? 'Welcome! Add your free TMDB key in Settings to load posters and NZ streaming info.' : '');
+    $('banner').hidden = !msg;
+    $('banner').innerHTML = esc(msg) + (!apiKey ? '<br><button class="btn fill" data-act="settings">Open Settings</button>' : '');
+    $('view').innerHTML = ui.tab === 'decide' ? viewDecide() : ui.tab === 'library' ? viewLibrary() : viewWatch();
+    if (!libLoading && !syncing && libStale()) loadLibrary().then(render).catch(() => { ui.error = 'Couldn\'t load what\'s streaming. Try again later.'; render(); });
+    if (sheetFor && sheetFor.kind === 'item') { const it = data.items.find(i => i.id === sheetFor.id); if (it) { const st = $('sheet').scrollTop; sheetItem(it); $('sheet').scrollTop = st; } }
+  }
+
+  // ---------- clicks ----------
+  const findItem = id => data.items.find(i => i.id === id);
+  const findLib = id => lib.items.find(x => x.type + ':' + x.id === id);
+
+  async function addFromTmdb(type, id) {
+    if (data.items.some(i => keyOf(i.tmdb) === type + ':' + id)) return;
+    const it = newItem({ q: '' });
+    await applyMatch(it, type, id);
+    it.q = it.tmdb.title; it.match = 'confirmed';
+    data.items.unshift(it); persist();
+  }
+
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) { if (e.target === $('sheetWrap')) closeSheet(); return; }
+    const a = b.dataset.act, id = b.dataset.id;
+    const cur = sheetFor && sheetFor.kind === 'item' ? findItem(sheetFor.id) : null;
+    try {
+      switch (a) {
+        case 'set': ui[b.dataset.k] = b.dataset.v; render(); break;
+        case 'svc': { const n = +id; ui.off = ui.off.includes(n) ? ui.off.filter(x => x !== n) : [...ui.off, n]; render(); break; }
+        case 'notStreaming': ui.notStreaming = !ui.notStreaming; render(); break;
+        case 'libF': ui.libF = b.dataset.v; render(); break;
+        case 'openItem': sheetItem(findItem(id)); break;
+        case 'openLib': { const x = findLib(id); if (x) sheetLib(x); else { const it = data.items.find(i => keyOf(i.tmdb) === id); if (it) sheetItem(it); } break; }
+        case 'addLib': { b.disabled = true; const [type, tid] = id.split(':'); await addFromTmdb(type, +tid); if (sheetFor) closeSheet(); else render(); break; }
+        case 'noop': break;
+        case 'close': closeSheet(); break;
+        case 'settings': sheetSettings(); break;
+        case 'addSearch': sheetSearch(null); break;
+        case 'reloadLib': await loadLibrary(true); render(); break;
+        case 'itemSet': {
+          const k = b.dataset.k, v = b.dataset.v;
+          if (k === 'status') { cur.status = v; if (v === 'watched') cur.ep = cur.ep; }
+          else if (k.startsWith('vote-')) cur.votes[k.slice(5)] = v === 'null' ? null : +v;
+          else cur.over[k] = v || undefined;
+          persist(); render(); break;
+        }
+        case 'saveEp': { const s = +$('epS').value, n = +$('epE').value; cur.ep = s && n ? { s, e: n } : null; if (cur.ep && cur.status === 'towatch') cur.status = 'watching'; persist(); render(); break; }
+        case 'saveNote': cur.note = $('note').value.trim(); persist(); render(); break;
+        case 'remove': data.items = data.items.filter(i => i !== cur); persist(); closeSheet(); break;
+        case 'fixMatch': sheetSearch(cur); break;
+        case 'pick': {
+          const type = b.dataset.type, tid = +b.dataset.tid;
+          b.disabled = true;
+          if (sheetFor.id) { const it = findItem(sheetFor.id); await applyMatch(it, type, tid); it.match = 'confirmed'; persist(); sheetItem(it); render(); }
+          else { await addFromTmdb(type, tid); ui.tab = 'watch'; ui.status = 'towatch'; closeSheet(); }
+          break;
+        }
+        case 'toggleService': {
+          const n = +id; data.services = data.services.includes(n) ? data.services.filter(x => x !== n) : [...data.services, n];
+          persist(); b.classList.toggle('on'); render(); break;
+        }
+        case 'forgetKey': apiKey = ''; save(LS.key, ''); closeSheet(); break;
+        case 'recheck': data.items.forEach(i => { if (i.prov) i.prov.ts = 0; }); persist(); closeSheet(); sync(); break;
+        case 'makeBackup': $('backup').value = JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services }); break;
+        case 'copyBackup': {
+          if (!$('backup').value) $('backup').value = JSON.stringify({ app: 'movie-night', v: 1, items: data.items, services: data.services });
+          try { await navigator.clipboard.writeText($('backup').value); $('backupMsg').textContent = 'Copied.'; }
+          catch (err) { $('backup').select(); $('backupMsg').textContent = 'Select all and copy it yourself.'; }
+          break;
+        }
+        case 'restore': {
+          try {
+            const d = JSON.parse($('backup').value);
+            if (d.app !== 'movie-night' || !Array.isArray(d.items)) throw 0;
+            data.items = d.items; data.services = d.services || []; persist();
+            $('backupMsg').textContent = 'Restored ' + d.items.length + ' titles.'; render();
+          } catch (err) { $('backupMsg').textContent = 'That doesn\'t look like a Movie Night backup.'; }
+          break;
+        }
+      }
+    } catch (err) {
+      ui.error = err.message === 'badkey' ? 'That TMDB key didn\'t work. Check it in Settings.' : 'Something went wrong talking to TMDB. Try again.';
+      render();
+    }
+  });
+
+  document.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (e.target.id === 'keyForm') {
+      const v = $('key').value.trim();
+      if (!v) return;
+      apiKey = v; save(LS.key, v); ui.error = '';
+      try { await loadProviders(true); } catch (err) { ui.error = err.message === 'badkey' ? 'That TMDB key didn\'t work. Check you copied the whole thing.' : 'Couldn\'t reach TMDB.'; }
+      sheetSettings(); render(); sync();
+    }
+    if (e.target.id === 'searchForm') {
+      const q = $('q').value.trim(); if (!q || !apiKey) return;
+      $('results').innerHTML = '<div class="empty">Searching…</div>';
+      try {
+        const r = await tm('/search/multi', { query: q, include_adult: 'false', language: 'en-NZ' });
+        $('results').innerHTML = resultsHtml((r.results || []).filter(x => x.media_type === 'movie' || x.media_type === 'tv').slice(0, 12).map(slim));
+      } catch (err) { $('results').innerHTML = '<div class="empty">Search didn\'t work. Check your key in Settings.</div>'; }
+    }
+  });
+
+  $('tabs').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    ui.tab = b.dataset.tab; history.replaceState(null, '', '#' + ui.tab); window.scrollTo(0, 0); render();
+  });
+  $('openSettings').addEventListener('click', sheetSettings);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sheetWrap').hidden) closeSheet(); });
+
+  render();
+  sync();
+}
