@@ -124,3 +124,13 @@ input[type=search] { width: 100%; min-height: 44px; border-radius: 10px; border:
 
 /* Home Screen app: keep clear of the iPhone notch */
 .app { padding-top: env(safe-area-inset-top); }
+
+/* starred favourites */
+.side { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.side .tick { flex: 1; min-height: 48px; }
+.tick.star.on { background: var(--card); color: var(--gold); --fill: 1; }
+.star-btn { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.star-btn.on { --fill: 1; }
+.star-mark { color: var(--gold); }
+.seg button { white-space: nowrap; padding: 4px 2px; }
+.seg .n { display: block; font-size: 12px; opacity: .8; }

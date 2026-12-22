@@ -36,7 +36,7 @@
     return {
       id: id || 'i' + Date.now() + Math.random().toString(36).slice(2, 6),
       q: s.q, year: s.year || null, hint: s.hint || '', label: s.label || '', czech: !!s.czech,
-      status: 'towatch', votes: { misa: null, jon: null }, note: '', ep: null, added: Date.now(),
+      status: 'towatch', star: false, votes: { misa: null, jon: null }, note: '', ep: null, added: Date.now(),
       tmdb: null, prov: null, match: 'pending', candidates: [], over: {}
     };
   }
@@ -72,7 +72,7 @@
     tab: ['decide', 'library', 'watch'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'decide',
     kind: 'any', weight: 'any', mood: 'any', off: [], notStreaming: false,
     libF: 'all', libKind: 'any', status: 'towatch', busy: '', error: '',
-    lang: 'any', showSeen: false, moreOpen: false, wq: '', limit: 25, dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
+    lang: 'any', showSeen: false, starOnly: false, moreOpen: false, wq: '', limit: 25, dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
   };
 
   // ---------- TMDB ----------
@@ -289,8 +289,14 @@
     : `<div class="poster-ph">${esc(title)}</div>`;
   const titleOf = it => (it.tmdb && it.tmdb.title) || it.label || it.q;
   const lengthOf = t => !t ? '' : t.type === 'movie' ? mins(t.runtime) : [t.seasons ? t.seasons + (t.seasons > 1 ? ' seasons' : ' season') : '', t.epRuntime ? mins(t.epRuntime) + ' eps' : ''].filter(Boolean).join(' · ');
-  const ratingOf = t => t && t.rating ? '★ ' + t.rating.toFixed(1) : '';
+  const ratingOf = t => t && t.rating ? t.rating.toFixed(1) + '/10' : '';
   const kindOf = t => !t ? '' : t.type === 'tv' ? 'TV show' : 'Movie';
+
+  // ---------- our starred favourites (the ones we most want to watch) ----------
+  // Once a title is watched it drops out of Starred by itself; "Undo" brings it back.
+  const isStarred = it => !!it.star && it.status !== 'watched';
+  const STAR = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" fill-opacity="var(--fill, 0)" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.600l6.200-.9z"/></svg>';
+  const starMark = it => isStarred(it) ? '<span class="star-mark" role="img" aria-label="Starred">★</span> ' : '';
 
   // ---------- language ----------
   const isCzech = (t, it) => (t && t.lang === 'cs') || !!(it && it.czech);
@@ -324,6 +330,7 @@
     const pool = [];
     for (const it of data.items) {
       if (!it.tmdb || (it.status === 'watched' && !ui.showSeen) || !langOk(it.tmdb, it)) continue;
+      if (ui.starOnly && !isStarred(it)) continue;
       const streamsMine = (it.prov ? it.prov.stream : []).some(s => active.includes(s.id));
       const streamsAny = data.services.length === 0 && it.prov && it.prov.stream.length;
       if (!streamsMine && !streamsAny && !ui.notStreaming) continue;
@@ -332,6 +339,7 @@
     // Decide only suggests titles from the watchlist (the Library is for browsing and adding).
     return pool.filter(p => ui.kind === 'any' || p.t.type === ui.kind).map(p => {
       let sc = 50; const why = [];
+      if (isStarred(p.it)) why.push('you starred it');
       const w = weightOf(p.g, p.over), m = moodsOf(p.g, p.over);
       if (ui.weight === 'any' || w === ui.weight) sc += 20;
       if (ui.mood === 'any') sc += 20; else if (m.includes(ui.mood)) sc += 25; else sc -= 15;
@@ -344,7 +352,7 @@
       }
       const where = p.src === 'list' ? whereOf(p.it) : { cls: 'w-stream', text: 'On ' + p.x.svc.map(provName).join(', ') };
       return { ...p, sc: Math.max(5, Math.min(100, sc)), why: why.join(' · '), where, w, m };
-    }).sort((a, b) => b.sc - a.sc || ((b.t.rating || 0) - (a.t.rating || 0)) || (b.it.added || 0) - (a.it.added || 0))
+    }).sort((a, b) => b.sc - a.sc || isStarred(b.it) - isStarred(a.it) || ((b.t.rating || 0) - (a.t.rating || 0)) || (b.it.added || 0) - (a.it.added || 0))
       .sort(ui.dSort === 'match' ? () => 0 : sorter(ui.dSort, r => r.src === 'list'
         ? { title: titleOf(r.it), added: r.it.added, date: r.it.tmdb.date }
         : { title: r.x.title, added: 0, date: r.x.date }));
@@ -356,6 +364,7 @@
   function viewDecide() {
     const svcChips = data.services.map(id => `<button class="chip ${ui.off.includes(id) ? '' : 'on'}" data-act="svc" data-id="${id}">${esc(provName(id))}</button>`).join('');
     const all = decidePool(), ranked = all.slice(0, ui.limit);
+    const starsHidden = ui.starOnly ? data.items.filter(isStarred).length - all.length : 0;
     return `
       <section class="panel">
         <div><div class="label">Movie or TV show?</div>${segBtns('kind', [['movie', 'Movie'], ['tv', 'TV show'], ['any', 'Either']])}</div>
@@ -369,6 +378,7 @@
           ${data.services.length ? '' : '<div class="small" style="margin-top:6px">Pick the services you pay for in Settings.</div>'}
         </div>
         <label class="check"><input type="checkbox" id="showSeen" ${ui.showSeen ? 'checked' : ''}> Include ones we've already seen</label>
+        <label class="check"><input type="checkbox" id="starOnly" ${ui.starOnly ? 'checked' : ''}> Only our starred ones</label>
       </section>
       <div class="row-head"><h2>Best matches</h2><span class="small">${all.length} match${all.length === 1 ? '' : 'es'}</span></div>
       <div style="margin-bottom:10px">${sortSelect('dSort', [['match', 'Best match']])}</div>
@@ -377,7 +387,7 @@
           <button class="item ${i === 0 && ui.dSort === 'match' ? 'top' : ''}" data-act="${r.src === 'list' ? 'openItem' : 'openLib'}" data-id="${r.src === 'list' ? r.it.id : r.x.type + ':' + r.x.id}">
             ${thumb(r.t)}
             <div class="body">
-              <div class="t">${esc(r.src === 'list' ? titleOf(r.it) : r.x.title)}</div>
+              <div class="t">${r.src === 'list' ? starMark(r.it) : ''}${esc(r.src === 'list' ? titleOf(r.it) : r.x.title)}</div>
               <div class="where ${r.where.cls}"><span class="dot"></span>${esc(r.where.text)}</div>
               <div class="meta">${[kindOf(r.t), r.src === 'list' ? lengthOf(r.t) : r.t.year, ratingOf(r.t), r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
               ${r.why ? `<div class="why">${esc(r.why)}</div>` : ''}
@@ -385,6 +395,7 @@
             <div class="score"><b>${r.sc}%</b><span class="small">match</span></div>
           </button>`).join('') || `<div class="empty">${apiKey ? 'Nothing fits. Try loosening a filter.' : 'Add your TMDB key in Settings to get started.'}</div>`}
       </div>
+      ${starsHidden > 0 ? `<p class="small" style="text-align:center">${starsHidden} more starred ${starsHidden === 1 ? 'title is' : 'titles are'} hidden by the filters above.</p>` : ''}
       ${all.length > ranked.length ? `<button class="btn quiet wide" style="margin-top:12px" data-act="more">Show ${Math.min(25, all.length - ranked.length)} more</button>` : ''}`;
   }
 
@@ -419,10 +430,12 @@
   function viewWatch() {
     const counts = { towatch: 0, watching: 0, watched: 0 };
     data.items.forEach(i => counts[i.status]++);
+    counts.starred = data.items.filter(isStarred).length;
+    const tab = (icon, name, k) => [k, `${icon}${name}<span class="n">${counts[k]}</span>`];
     const backupOld = data.items.length && (!data.lastBackup || Date.now() - data.lastBackup > 14 * DAY);
     return `
       <button class="btn dashed wide" data-act="addSearch">+ Add a film or show</button>
-      <div style="margin:12px 0 8px">${segBtns('status', [['towatch', `To watch (${counts.towatch})`], ['watching', `Watching (${counts.watching})`], ['watched', `Watched (${counts.watched})`]])}</div>
+      <div style="margin:12px 0 8px">${segBtns('status', [tab('★ ', 'Starred', 'starred'), tab('', 'To watch', 'towatch'), tab('', 'Watching', 'watching'), tab('', 'Watched', 'watched')])}</div>
       <div style="margin-bottom:10px">${sortSelect('wSort')}</div>
       <input type="search" id="wlSearch" placeholder="Search your list" value="${esc(ui.wq)}" autocomplete="off" aria-label="Search your list" style="margin-bottom:10px">
       <div class="list" id="wlList">${watchListHtml()}</div>
@@ -432,7 +445,7 @@
   const fold = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   function watchListHtml() {
     const q = fold(ui.wq.trim());
-    const items = data.items.filter(i => q ? [titleOf(i), i.q, i.label, i.note].some(x => fold(x).includes(q)) : i.status === ui.status)
+    const items = data.items.filter(i => q ? [titleOf(i), i.q, i.label, i.note].some(x => fold(x).includes(q)) : ui.status === 'starred' ? isStarred(i) : i.status === ui.status)
       .sort(sorter(ui.wSort, i => ({ title: titleOf(i), added: i.added, date: i.tmdb && i.tmdb.date })));
     return items.map(it => {
           const w = whereOf(it);
@@ -448,11 +461,12 @@
               ${it.note ? `<div class="why">${esc(it.note)}</div>` : ''}
             </div>
           </button>
+          <div class="side">${done ? '' : `<button class="tick star ${it.star ? 'on' : ''}" data-act="star" data-id="${it.id}" aria-pressed="${!!it.star}" aria-label="Star ${esc(titleOf(it))}">${STAR}<span>Star</span></button>`}
           <button class="tick ${done ? 'on' : ''}" data-act="quickWatched" data-id="${it.id}" aria-label="${done ? 'Move back to To watch' : 'Mark as watched'}">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
             <span>${done ? 'Undo' : 'Seen'}</span>
-          </button></div>`;
-        }).join('') || `<div class="empty">${q ? 'No titles match that search.' : 'Nothing here yet.'}</div>`;
+          </button></div></div>`;
+        }).join('') || `<div class="empty">${q ? 'No titles match that search.' : ui.status === 'starred' ? 'Nothing starred yet. Tap the star next to any title in To watch and it will show up here.' : 'Nothing here yet.'}</div>`;
   }
 
   // ---------- sheets (pop-ups from the bottom) ----------
@@ -489,6 +503,7 @@
       ${it.note ? `<p class="why" style="font-size:14px">${esc(it.note)}</p>` : ''}
       <div class="stack">
         <div class="seg">${opt('status', 'towatch', 'To watch', it.status)}${opt('status', 'watching', 'Watching', it.status)}${opt('status', 'watched', 'Watched', it.status)}</div>
+        ${it.status === 'watched' ? '' : `<button class="btn star-btn ${it.star ? 'fill on' : ''}" data-act="star" data-id="${it.id}" aria-pressed="${!!it.star}">${STAR}${it.star ? 'Starred' : 'Star this one'}</button>`}
         ${t && t.type === 'tv' ? `<div class="ep"><span class="small">Up to</span>
           <label class="small" for="epS">S</label><input type="number" id="epS" min="1" value="${it.ep ? +it.ep.s : ''}">
           <label class="small" for="epE">E</label><input type="number" id="epE" min="1" value="${it.ep ? +it.ep.e : ''}">
@@ -621,6 +636,7 @@
           if (it.status === 'watched') it.watchedOn = Date.now();
           persist(); render(); break;
         }
+        case 'star': { const it = findItem(id); it.star = !it.star; persist(); render(); break; }
         case 'close': closeSheet(); break;
         case 'settings': sheetSettings(); break;
         case 'addSearch': sheetSearch(null); break;
@@ -713,6 +729,7 @@
 
   document.addEventListener('change', e => {
     if (e.target.id === 'showSeen') { ui.showSeen = e.target.checked; ui.limit = 25; render(); return; }
+    if (e.target.id === 'starOnly') { ui.starOnly = e.target.checked; ui.limit = 25; render(); return; }
     const k = e.target.dataset && e.target.dataset.sort;
     if (!k) return;
     ui[k] = e.target.value; save('mn.' + k, ui[k]); render();
