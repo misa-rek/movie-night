@@ -72,7 +72,7 @@
     tab: ['decide', 'library', 'watch'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'decide',
     kind: 'any', weight: 'any', mood: 'any', off: [], notStreaming: false,
     libF: 'all', libKind: 'any', status: 'towatch', busy: '', error: '',
-    lang: 'any', showSeen: false, starOnly: false, moreOpen: false, wq: '', limit: 25, dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
+    lang: 'any', showSeen: false, starOnly: false, moreOpen: false, wq: '', wKind: 'any', wLang: 'any', limit: 25, dSort: load('mn.dSort', 'match'), wSort: load('mn.wSort', 'added-new')
   };
 
   // ---------- TMDB ----------
@@ -302,7 +302,7 @@
 
   // ---------- language ----------
   const isCzech = (t, it) => (t && t.lang === 'cs') || !!(it && it.czech);
-  const langOk = (t, it) => ui.lang === 'any' || (ui.lang === 'cs' ? isCzech(t, it) : (t && t.lang === 'en' && !isCzech(t, it)));
+  const langOk = (t, it, want = ui.lang) => want === 'any' || (want === 'cs' ? isCzech(t, it) : (t && t.lang === 'en' && !isCzech(t, it)));
 
   // ---------- sorting ----------
   const SORTS = [
@@ -391,7 +391,7 @@
             <div class="body">
               <div class="t">${r.src === 'list' ? starMark(r.it) : ''}${esc(r.src === 'list' ? titleOf(r.it) : r.x.title)}</div>
               <div class="where ${r.where.cls}"><span class="dot"></span>${esc(r.where.text)}</div>
-              <div class="meta">${[kindOf(r.t), r.src === 'list' ? lengthOf(r.t) : r.t.year, ratingOf(r.t), r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
+              <div class="meta">${[kindOf(r.t), r.t.year, r.src === 'list' ? lengthOf(r.t) : '', ratingOf(r.t), r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
               ${r.why ? `<div class="why">${esc(r.why)}</div>` : ''}
             </div>
             <div class="score"><b>${r.sc}%</b><span class="small">match</span></div>
@@ -429,15 +429,21 @@
   }
 
   // ---------- WATCHLIST ----------
+  // Watchlist filters: Movie / TV show, and Czech / English
+  const watchOk = it => (ui.wKind === 'any' || (it.tmdb ? it.tmdb.type : it.hint) === ui.wKind) && langOk(it.tmdb, it, ui.wLang);
+
   function viewWatch() {
     const counts = { towatch: 0, watching: 0, watched: 0 };
-    data.items.forEach(i => counts[i.status]++);
-    counts.starred = data.items.filter(isStarred).length;
+    const shown = data.items.filter(watchOk);
+    shown.forEach(i => counts[i.status]++);
+    counts.starred = shown.filter(isStarred).length;
     const tab = (icon, name, k) => [k, `${icon}${name}<span class="n">${counts[k]}</span>`];
     const backupOld = data.items.length && (!data.lastBackup || Date.now() - data.lastBackup > 14 * DAY);
     return `
       <button class="btn dashed wide" data-act="addSearch">+ Add a film or show</button>
       <div style="margin:12px 0 8px">${segBtns('status', [tab('★ ', 'Starred', 'starred'), tab('', 'To watch', 'towatch'), tab('', 'Watching', 'watching'), tab('', 'Watched', 'watched')])}</div>
+      <div style="margin-bottom:8px">${segBtns('wKind', [['movie', 'Movies'], ['tv', 'TV shows'], ['any', 'Both']])}</div>
+      <div style="margin-bottom:10px">${segBtns('wLang', [['cs', 'Czech'], ['en', 'English'], ['any', 'Any language']])}</div>
       <div style="margin-bottom:10px">${sortSelect('wSort')}</div>
       <input type="search" id="wlSearch" placeholder="Search your list" value="${esc(ui.wq)}" autocomplete="off" aria-label="Search your list" style="margin-bottom:10px">
       <div class="list" id="wlList">${watchListHtml()}</div>
@@ -447,7 +453,7 @@
   const fold = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   function watchListHtml() {
     const q = fold(ui.wq.trim());
-    const items = data.items.filter(i => q ? [titleOf(i), i.q, i.label, i.note].some(x => fold(x).includes(q)) : ui.status === 'starred' ? isStarred(i) : i.status === ui.status)
+    const items = data.items.filter(watchOk).filter(i => q ? [titleOf(i), i.q, i.label, i.note].some(x => fold(x).includes(q)) : ui.status === 'starred' ? isStarred(i) : i.status === ui.status)
       .sort(sorter(ui.wSort, i => ({ title: titleOf(i), added: i.added, date: i.tmdb && i.tmdb.date })));
     return items.map(it => {
           const w = whereOf(it);
@@ -468,7 +474,7 @@
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
             <span>${done ? 'Undo' : 'Seen'}</span>
           </button></div></div>`;
-        }).join('') || `<div class="empty">${q ? 'No titles match that search.' : ui.status === 'starred' ? 'Nothing starred yet. Tap the star next to any title in To watch and it will show up here.' : 'Nothing here yet.'}</div>`;
+        }).join('') || `<div class="empty">${q ? 'No titles match that search.' : ui.wKind !== 'any' || ui.wLang !== 'any' ? 'Nothing here fits those filters. Tap Both and Any language to see everything.' : ui.status === 'starred' ? 'Nothing starred yet. Tap the star next to any title in To watch and it will show up here.' : 'Nothing here yet.'}</div>`;
   }
 
   // ---------- sheets (pop-ups from the bottom) ----------
@@ -710,10 +716,10 @@
             const have = data.items.find(i => keyOf(i.tmdb) === type + ':' + tid);
             if (have) {
               have.added = Date.now(); persist();
-              ui.tab = 'watch'; ui.status = have.status; ui.wq = ''; ui.wSort = 'added-new'; save('mn.wSort', 'added-new');
+              ui.tab = 'watch'; ui.status = have.status; ui.wq = ''; ui.wKind = ui.wLang = 'any'; ui.wSort = 'added-new'; save('mn.wSort', 'added-new');
               ui.moreOpen = false; sheetItem(have); render(); break;
             }
-            await addFromTmdb(type, tid); ui.tab = 'watch'; ui.status = 'towatch'; closeSheet();
+            await addFromTmdb(type, tid); ui.tab = 'watch'; ui.status = 'towatch'; ui.wKind = ui.wLang = 'any'; closeSheet();
           }
           break;
         }
