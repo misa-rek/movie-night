@@ -163,6 +163,15 @@
     it.match = 'auto';
   }
 
+  // If a title from starter-list.js turns out to be on the list already (say, added by hand),
+  // drop the new copy. Only untouched copies whose year fits are dropped; the original is kept as is.
+  function dropDouble(it) {
+    if (!/^b\d/.test(it.id) || !it.tmdb || !it.year || !it.tmdb.year || Math.abs(it.year - it.tmdb.year) > 1) return;
+    if (it.star || it.note || it.ep || it.status !== 'towatch' || it.votes.misa !== null || it.votes.jon !== null) return;
+    if (sheetFor && sheetFor.id === it.id) return;
+    if (data.items.some(o => o !== it && keyOf(o.tmdb) === keyOf(it.tmdb))) data.items = data.items.filter(o => o !== it);
+  }
+
   // Match new titles and refresh old streaming info, a few at a time.
   let syncing = false, syncAgain = false;
   async function sync() {
@@ -175,7 +184,7 @@
       let done = 0;
       const work = async it => {
         try {
-          if (it.match === 'pending') await autoMatch(it);
+          if (it.match === 'pending') { await autoMatch(it); dropDouble(it); }
           else await applyMatch(it, it.tmdb.type, it.tmdb.id);
         } catch (e) { if (e.message === 'badkey' || navigator.onLine === false) throw e; }
         done++;
