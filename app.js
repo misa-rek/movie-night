@@ -264,8 +264,18 @@
   const LIGHTG = [35, 10751, 16, 10762];
   const THRILL = [53, 28, 80, 9648, 27, 878, 10759, 10765, 12];
   const CRY = [18, 10749];
+  // Trash TV: trashy, easy-watch telly. Anything TMDB calls "Reality" counts automatically;
+  // the button on a title overrides that either way (saved as over.trash = 'yes' or 'no').
+  const REALITY = 10764;
+  const isTrash = (g, over) => over && over.trash ? over.trash === 'yes' : (g || []).includes(REALITY);
+  const itemTrash = it => isTrash(it.tmdb && it.tmdb.genres, it.over);
+  // Every title sits in exactly one group: movie, tv or trash.
+  const groupOf = it => itemTrash(it) ? 'trash' : it.tmdb ? it.tmdb.type : it.hint;
+  const itemKind = it => itemTrash(it) ? 'Trash TV' : kindOf(it.tmdb);
+
   function weightOf(g, over) {
     if (over && over.weight) return over.weight;
+    if (isTrash(g, over)) return 'light';
     g = g || [];
     return !g.some(x => LIGHTG.includes(x)) && g.some(x => HEAVY.includes(x)) ? 'heavy' : 'light';
   }
@@ -348,7 +358,7 @@
       pool.push({ src: 'list', it, t: it.tmdb, g: it.tmdb.genres, over: it.over });
     }
     // Decide only suggests titles from the watchlist (the Library is for browsing and adding).
-    return pool.filter(p => ui.kind === 'any' || p.t.type === ui.kind).map(p => {
+    return pool.filter(p => ui.kind === 'any' || groupOf(p.it) === ui.kind).map(p => {
       let sc = 50; const why = [];
       if (isStarred(p.it)) why.push('you starred it');
       const w = weightOf(p.g, p.over), m = moodsOf(p.g, p.over);
@@ -378,7 +388,7 @@
     const starsHidden = ui.starOnly ? data.items.filter(isStarred).length - all.length : 0;
     return `
       <section class="panel">
-        <div><div class="label">Movie or TV show?</div>${segBtns('kind', [['movie', 'Movie'], ['tv', 'TV show'], ['any', 'Either']])}</div>
+        <div><div class="label">What kind of thing?</div>${segBtns('kind', [['movie', 'Movie'], ['tv', 'TV show'], ['trash', 'Trash TV'], ['any', 'Any']])}</div>
         <div><div class="label">Light or heavy?</div>${segBtns('weight', [['light', 'Light'], ['heavy', 'Heavy'], ['any', 'Either']])}</div>
         <div><div class="label">Mood</div>${segBtns('mood', [['laugh', 'Laugh'], ['cry', 'Cry'], ['thrill', 'Thrill'], ['any', 'Any']])}</div>
         <div><div class="label">Language</div>${segBtns('lang', [['cs', 'Czech'], ['en', 'English'], ['any', 'Either']])}</div>
@@ -400,7 +410,7 @@
             <div class="body">
               <div class="t">${r.src === 'list' ? starMark(r.it) : ''}${esc(r.src === 'list' ? titleOf(r.it) : r.x.title)}</div>
               <div class="where ${r.where.cls}"><span class="dot"></span>${esc(r.where.text)}</div>
-              <div class="meta">${[kindOf(r.t), r.t.year, r.src === 'list' ? lengthOf(r.t) : '', ratingOf(r.t), r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
+              <div class="meta">${[itemKind(r.it), r.t.year, r.src === 'list' ? lengthOf(r.t) : '', ratingOf(r.t), r.m.map(x => MOODN[x]).join('/'), r.w === 'heavy' ? 'Heavy' : 'Light'].filter(Boolean).map(esc).join(' · ')}</div>
               ${r.why ? `<div class="why">${esc(r.why)}</div>` : ''}
             </div>
             <div class="score"><b>${r.sc}%</b><span class="small">match</span></div>
@@ -438,8 +448,8 @@
   }
 
   // ---------- WATCHLIST ----------
-  // Watchlist filters: Movie / TV show, and Czech / English
-  const watchOk = it => (ui.wKind === 'any' || (it.tmdb ? it.tmdb.type : it.hint) === ui.wKind) && langOk(it.tmdb, it, ui.wLang);
+  // Watchlist filters: Movie / TV show / Trash TV, and Czech / English
+  const watchOk = it => (ui.wKind === 'any' || groupOf(it) === ui.wKind) && langOk(it.tmdb, it, ui.wLang);
 
   function viewWatch() {
     const counts = { towatch: 0, watching: 0, watched: 0 };
@@ -451,7 +461,7 @@
     return `
       <button class="btn dashed wide" data-act="addSearch">+ Add a film or show</button>
       <div style="margin:12px 0 8px">${segBtns('status', [tab('★ ', 'Starred', 'starred'), tab('', 'To watch', 'towatch'), tab('', 'Watching', 'watching'), tab('', 'Watched', 'watched')])}</div>
-      <div style="margin-bottom:8px">${segBtns('wKind', [['movie', 'Movies'], ['tv', 'TV shows'], ['any', 'Both']])}</div>
+      <div style="margin-bottom:8px">${segBtns('wKind', [['movie', 'Movies'], ['tv', 'TV shows'], ['trash', 'Trash TV'], ['any', 'All']])}</div>
       <div style="margin-bottom:10px">${segBtns('wLang', [['cs', 'Czech'], ['en', 'English'], ['any', 'Any language']])}</div>
       <div style="margin-bottom:10px">${sortSelect('wSort')}</div>
       <input type="search" id="wlSearch" placeholder="Search your list" value="${esc(ui.wq)}" autocomplete="off" aria-label="Search your list" style="margin-bottom:10px">
@@ -472,7 +482,7 @@
             <div class="body">
               <div class="t">${esc(titleOf(it))}${it.czech ? ' <span class="small">CZ</span>' : ''}</div>
               <div class="where ${w.cls}"><span class="dot"></span>${esc(w.text)}</div>
-              <div class="meta">${[kindOf(it.tmdb), it.tmdb && it.tmdb.year, lengthOf(it.tmdb), ratingOf(it.tmdb)].filter(Boolean).map(esc).join(' · ')}</div>
+              <div class="meta">${[itemKind(it), it.tmdb && it.tmdb.year, lengthOf(it.tmdb), ratingOf(it.tmdb)].filter(Boolean).map(esc).join(' · ')}</div>
               ${it.ep ? `<span class="badge">Up to S${+it.ep.s} E${+it.ep.e}</span>` : ''}
               ${it.match === 'notfound' ? '<span class="badge warn">Not found – tap to fix</span>' : ''}
               ${it.note ? `<div class="why">${esc(it.note)}</div>` : ''}
@@ -483,7 +493,7 @@
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
             <span>${done ? 'Undo' : 'Seen'}</span>
           </button></div></div>`;
-        }).join('') || `<div class="empty">${q ? 'No titles match that search.' : ui.wKind !== 'any' || ui.wLang !== 'any' ? 'Nothing here fits those filters. Tap Both and Any language to see everything.' : ui.status === 'starred' ? 'Nothing starred yet. Tap the star next to any title in To watch and it will show up here.' : 'Nothing here yet.'}</div>`;
+        }).join('') || `<div class="empty">${q ? 'No titles match that search.' : ui.wKind !== 'any' || ui.wLang !== 'any' ? ui.wKind === 'trash' && ui.wLang === 'any' ? 'No Trash TV here. Open any title and tap "Mark as Trash TV".' : 'Nothing here fits those filters. Tap All and Any language to see everything.' : ui.status === 'starred' ? 'Nothing starred yet. Tap the star next to any title in To watch and it will show up here.' : 'Nothing here yet.'}</div>`;
   }
 
   // ---------- sheets (pop-ups from the bottom) ----------
@@ -503,13 +513,13 @@
     const vote = (who, name) => `<div class="voter"><span>${name}</span>
       <button class="vote-btn ${it.votes[who] === 1 ? 'up' : ''}" data-act="vote" data-who="${who}" data-v="1" aria-label="${name}: keen">${THUMB_UP}</button>
       <button class="vote-btn ${it.votes[who] === 0 ? 'down' : ''}" data-act="vote" data-who="${who}" data-v="0" aria-label="${name}: not keen">${THUMB_DOWN}</button></div>`;
-    const autoW = t ? (weightOf(t.genres) === 'heavy' ? 'Heavy' : 'Light') : '?';
+    const autoW = t ? (weightOf(t.genres, { trash: it.over.trash }) === 'heavy' ? 'Heavy' : 'Light') : '?';
     openSheet(`
       <div class="sheet-head">
         ${bigPoster(t, titleOf(it))}
         <div style="flex:1">
           <div class="t" style="font-size:22px">${esc(titleOf(it))}</div>
-          <div class="meta">${[kindOf(t), t && t.year, lengthOf(t), ratingOf(t)].filter(Boolean).map(esc).join(' · ')}</div>
+          <div class="meta">${[itemKind(it), t && t.year, lengthOf(t), ratingOf(t)].filter(Boolean).map(esc).join(' · ')}</div>
           <div class="where ${w.cls}"><span class="dot"></span>${esc(w.text)}</div>
           ${t && t.genreNames ? `<div class="meta">${esc(t.genreNames.join(', '))}</div>` : ''}
           ${it.prov && it.prov.link ? `<div class="meta"><a href="${esc(it.prov.link)}" target="_blank" rel="noopener">All NZ options</a></div>` : ''}
@@ -521,6 +531,7 @@
       <div class="stack">
         <div class="seg">${opt('status', 'towatch', 'To watch', it.status)}${opt('status', 'watching', 'Watching', it.status)}${opt('status', 'watched', 'Watched', it.status)}</div>
         ${it.status === 'watched' ? '' : `<button class="btn star-btn ${it.star ? 'fill on' : ''}" data-act="star" data-id="${it.id}" aria-pressed="${!!it.star}">${STAR}${it.star ? 'Starred' : 'Star this one'}</button>`}
+        <button class="btn ${itemTrash(it) ? 'fill' : ''}" data-act="trash" aria-pressed="${itemTrash(it)}">${itemTrash(it) ? 'Trash TV ✓' : 'Mark as Trash TV'}</button>
         ${t && t.type === 'tv' ? `<div class="ep"><span class="small">Up to</span>
           <label class="small" for="epS">S</label><input type="number" id="epS" min="1" value="${it.ep ? +it.ep.s : ''}">
           <label class="small" for="epE">E</label><input type="number" id="epE" min="1" value="${it.ep ? +it.ep.e : ''}">
@@ -698,6 +709,7 @@
           persist(); render(); break;
         }
         case 'star': { const it = findItem(id); it.star = !it.star; persist(); render(); break; }
+        case 'trash': cur.over.trash = itemTrash(cur) ? 'no' : 'yes'; persist(); render(); break;
         case 'close': closeSheet(); break;
         case 'settings': sheetSettings(); break;
         case 'addSearch': sheetSearch(null); break;

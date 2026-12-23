@@ -139,3 +139,6 @@ input[type=search] { width: 100%; min-height: 44px; border-radius: 10px; border:
 .toast { position: fixed; left: 18px; right: 18px; bottom: calc(70px + env(safe-area-inset-bottom)); max-width: 584px; margin: 0 auto; z-index: 20; display: flex; align-items: center; gap: 12px; background: var(--card2); border: 1px solid var(--gold); border-radius: 14px; padding: 10px 10px 10px 16px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
 .toast span { flex: 1; overflow-wrap: anywhere; }
 .toast .btn { flex-shrink: 0; }
+
+/* narrow phones: keep every filter label on one line */
+@media (max-width: 370px) { .seg button { font-size: 12.5px; } }
