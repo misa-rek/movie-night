@@ -363,5 +363,6 @@ window.STARTER_LIST.push(
   { q: "You're Cordially Invited", year: 2025, hint: 'movie' },
   { q: 'Zombieland', year: 2009, hint: 'movie' },
   { q: 'Mufasa: The Lion King', year: 2024, hint: 'movie' },
-  { q: 'The Gorge', year: 2025, hint: 'movie' }
+  { q: 'The Gorge', year: 2025, hint: 'movie' },
+  { q: "Monty Python's Life of Brian", year: 1979, hint: 'movie' }
 );
